@@ -31,8 +31,9 @@ secant/
 │   ├── data.py            로드 → 시간순 분할 → 정규화 → 슬라이딩 윈도우
 │   ├── train.py           학습 루프 (MSE, gradient clipping, early stopping)
 │   ├── detect.py          이상 점수(예측 오차 또는 복원 오차) → 평활(EWMA) → 임계값 판정
-│   ├── evaluate.py        MAE/RMSE + 이상 구간 단위 Precision/Recall/F1
-│   ├── utils.py           시드 고정, config 로드, 경로·로깅
+│   ├── evaluate.py        MAE/RMSE + 이상 구간 단위 Precision/Recall/F1, 실행 진입점
+│   ├── visualize.py       결과 그림 (test 구간 실제값·예측값 / 점수·임계값 / 이상 구간)
+│   ├── utils.py           시드 고정, config 로드, 경로, 구간(segments) 찾기
 │   └── models/            ★ 모델 하나당 파일 하나
 │       ├── __init__.py    모델 레지스트리 (이름 → 클래스)
 │       ├── base.py        공통 인터페이스
@@ -68,14 +69,19 @@ scripts/download_nab.py → src/data.py → src/models/* + src/train.py → src/
 | 예측 기반 | 윈도우 `(batch, W, features)` → 다음 값 `(batch, h)` | 예측 오차 \|y − ŷ\| | 정상 패턴을 배운 모델이 다음 값을 크게 틀리면 이상 |
 | 복원 기반 | 윈도우 `(batch, W, features)` → 복원된 윈도우 `(batch, W, features)` | 복원 오차 \|x − x̂\| (윈도우 평균) | 정상 윈도우만 복원하도록 배운 모델이 잘 복원하지 못하면 이상 |
 
-두 종류 모두 `src/models/base.py`의 공통 인터페이스를 따르고, 각 모델은 자신이 어느 종류인지 표시합니다.
+두 종류 모두 `src/models/base.py`의 `BaseModel`을 상속합니다. 클래스 속성으로 종류를 표시합니다.
+
+- `kind = "forecast"` 또는 `"reconstruct"`
+- `trainable = True / False`. False면 `train.py`를 거치지 않고 바로 평가합니다.
+
+생성자는 `Model(window, horizon, **kwargs)`, 평가 때는 `model.predict(X)`(numpy 입출력)를 씁니다.
 `train.py`는 종류에 맞는 정답(다음 값 또는 입력 윈도우 자체)으로 손실을 계산하고,
 `detect.py`는 모델 종류와 상관없이 **이상 점수**만 받아 판정합니다.
 
 | 모델 | 파일 | 종류 | 학습 | 역할 | 상태 |
 |---|---|---|---|---|---|
-| Persistence | `persistence.py` | 예측 | ✗ | ŷ = x_t. 가장 단순한 기준선 | ⬜ 예정 |
-| Moving Average | `moving_average.py` | 예측 | ✗ | ŷ = 윈도우 평균 | ⬜ 예정 |
+| Persistence | `persistence.py` | 예측 | ✗ | ŷ = x_t. 가장 단순한 기준선 | ✅ 완료 |
+| Moving Average | `moving_average.py` | 예측 | ✗ | ŷ = 윈도우 평균 (W개 전체) | ✅ 완료 |
 | Window MLP | `mlp.py` | 예측 | ✓ | 윈도우 평탄화 후 FC. 고정 문맥의 한계 확인 | ⬜ 예정 |
 | Vanilla RNN | `rnn.py` | 예측 | ✓ | 은닉 상태 순환. 기울기 소실 비교 대상 | ⬜ 예정 |
 | **LSTM** | `lstm.py` | 예측 | ✓ | **메인 모델 1**. 게이트 + cell state | ⬜ 예정 |
@@ -159,6 +165,49 @@ scripts/download_nab.py → src/data.py → src/models/* + src/train.py → src/
 | asg_misconfiguration | 8,074 | 2,708 | 7,220 | 1,499 |
 
 (윈도우 개수, W = 48, h = 1 기준. 확인: `python -m src.data`)
+
+### 이상 판정 (`src/detect.py`)
+
+설정은 `configs/default.yaml`의 `detect`에 있습니다. 파일마다 다음 순서로 판정합니다.
+
+1. **이상 점수**
+   - 예측 기반: |y − ŷ| (h > 1이면 h개 평균)
+   - 복원 기반: |x − x̂| (윈도우 평균)
+2. **(선택) EWMA 평활**: `s_t = α·score_t + (1−α)·s_{t−1}`. 과거 값만 쓰므로 미래 정보가 섞이지 않습니다. 기본값은 꺼짐이고, 효과는 ablation에서 비교합니다.
+   - 참고: val은 이상 구간을 뺀 상태라 시점이 이어지지 않습니다. 평활을 켜면 끊긴 곳 앞뒤가 섞이는 근사가 생깁니다.
+3. **임계값**: val 점수(정상 시점만)의 **99번째 백분위수**(`threshold: percentile`, `q: 99`). 대안은 `mean_std`(평균 + k·표준편차)입니다.
+   - 백분위수를 고른 이유: 오차 분포가 한쪽으로 길게 치우쳐 있어 평균 + 3σ는 잘 맞지 않습니다.
+4. **판정**: test 점수 > 임계값이면 "이상"
+
+### 채점 (`src/evaluate.py`)
+
+| 지표 | 계산 |
+|---|---|
+| MAE, RMSE | test 전체 윈도우, **정규화된 값(z-score) 기준**. 파일마다 값 크기가 0.1 ~ 90으로 달라 원래 단위로는 평균을 낼 수 없음 |
+| TP | 이상 구간(라벨이 연속으로 True인 덩어리) 안에 "이상" 판정이 1개라도 있으면 그 구간 1개 |
+| FN | 판정이 하나도 없는 이상 구간 |
+| FP | 연속된 "이상" 판정 덩어리 중 이상 구간과 전혀 겹치지 않는 덩어리 하나당 1개 |
+| Precision / Recall / F1 | TP / (TP+FP), TP / (TP+FN), 조화평균. 분모가 0이면 0 |
+| flag_rate | test 시점 중 "이상" 판정 비율 |
+| TOTAL 행 | TP/FP/FN은 8개 파일 합계로 P/R/F1 계산(micro), MAE/RMSE/flag_rate는 파일 평균 |
+
+### Baseline 결과 (Step 3)
+
+| 모델 | MAE | RMSE | TP | FP | FN | Precision | Recall | F1 | flag_rate |
+|---|---|---|---|---|---|---|---|---|---|
+| Persistence | 0.823 | 1.369 | 9 | 425 | 1 | 0.021 | 0.900 | 0.041 | 0.039 |
+| Moving Average | 0.666 | 1.297 | 9 | 532 | 1 | 0.017 | 0.900 | 0.033 | 0.050 |
+| (참고) 무작위 판정* | – | – | 8.9 | 541 | 0.8 | 0.016 | 0.918 | 0.032 | Persistence와 같음 |
+
+\* 파일마다 Persistence와 같은 비율로 시점을 무작위로 "이상" 판정, 200회 평균
+
+**관찰**
+
+- **Recall 0.9는 의미가 거의 없습니다.** NAB 이상 구간이 넓어서(구간당 135 ~ 1,499 시점), 같은 비율로 무작위로 찍어도 Recall이 0.92 나옵니다. 현재 F1 차이는 대부분 FP 개수 차이입니다. 모델 간 비교에는 무작위 판정 대비 성능을 함께 봐야 합니다.
+- **cc0c53의 레벨 변화 문제는 예상과 다른 모양으로 나타났습니다.** 예측 기반은 마지막 값을 따라가므로 바뀐 구간 전체가 이상으로 잡히지는 않습니다. 대신 바뀐 뒤 노이즈 폭이 train보다 훨씬 커서 작은 흔들림도 임계값을 넘습니다(flag_rate 16.6%, FP 99개). 학습 모델(train 범위를 벗어난 입력)과 LSTM-AE(복원 기반)에서는 원래 우려한 형태가 나타날 수 있어 Step 4에서 다시 확인합니다.
+- **asg_misconfiguration의 주기적 스파이크가 FP 대부분(237개)을 만듭니다.** 스파이크 높이가 임계값 근처라, 높이가 조금만 커져도 넘습니다. Persistence는 스파이크가 시작하는 순간을 예측할 수 없습니다. 주기를 배울 수 있는 학습 모델과 비교할 지점입니다.
+- **e47b3b는 이상 구간 이후 원래 수준으로 돌아오는 순간도 FP로 잡힙니다.** 라벨은 상승만 이상으로 표시하므로, 예측 기반 탐지의 구조적 한계입니다.
+- fe7f93은 두 모델 모두 놓쳤습니다(EDA에서도 "눈에 띄지 않음"으로 분류한 구간).
 
 ---
 
