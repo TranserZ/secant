@@ -13,7 +13,7 @@ LSTM-based Forecasting and Anomaly Detection for Server CPU Utilization
 ```
 과거 W개 관측 ──▶ LSTM ──▶ 예측값 ŷ
                               │
-         실제값 y ────────────┤
+          실제값 y ────────────┤
                               ▼
                오차 |y − ŷ| > 임계값 ?  ──▶ 이상 탐지
 ```
@@ -45,21 +45,25 @@ docker compose run --rm secant python scripts/download_nab.py   # data/raw/ 에 
 
 데이터 탐색 결과는 `notebooks/01_eda.ipynb`에 있습니다.
 
-> ⚠️ 아래 3~5단계는 구현 진행 중입니다. 명령은 예정된 인터페이스이며, 구현되면 갱신합니다.
-
-### 3. 학습
+### 3. 이상 탐지 및 평가 (학습 없는 모델)
 
 ```bash
-docker compose run --rm secant python -m src.train --config configs/default.yaml
+docker compose run --rm secant python -m src.evaluate --model persistence
+docker compose run --rm secant python -m src.evaluate --model moving_average
 ```
 
-### 4. 이상 탐지 및 평가
+- 숫자: `results/metrics/<model>.csv` (파일별 점수 + `TOTAL` 행)
+- 그림: `results/figures/<model>/<파일>.png` (test 구간의 실제값·예측값, 이상 점수·임계값, 이상 구간)
+- 임계값·평활 설정은 `configs/default.yaml`의 `detect`
+
+> ⚠️ 아래 4단계는 구현 진행 중입니다. 명령은 예정된 인터페이스이며, 구현되면 갱신합니다.
+
+### 4. 학습 모델 (MLP, RNN, LSTM, LSTM-AE)
 
 ```bash
-docker compose run --rm secant python -m src.evaluate --config configs/default.yaml
+docker compose run --rm secant python -m src.train --model lstm
+docker compose run --rm secant python -m src.evaluate --model lstm
 ```
-
-결과는 `results/metrics/`(수치), `results/figures/`(그래프)에 저장됩니다.
 
 ### 5. 시각화 (Jupyter)
 

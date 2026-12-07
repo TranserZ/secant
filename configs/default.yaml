@@ -15,7 +15,19 @@ data:
     - realAWSCloudwatch/rds_cpu_utilization_e47b3b.csv
     - realKnownCause/cpu_utilization_asg_misconfiguration.csv
 
+detect:
+  threshold: percentile  # percentile | mean_std
+  q: 99                  # percentile: val 점수의 q번째 백분위수
+  k: 3                   # mean_std: 평균 + k × 표준편차
+  ewma:
+    enabled: false       # 평활 효과는 Step 7 ablation에서 비교
+    alpha: 0.3           # 작을수록 더 부드럽게
+
+evaluate:
+  error_buffer: 6        # 판정 구간 확장 (telemanom error_buffer). 6 × 5분 = 앞뒤 30분 → 1시간 안의 판정은 한 경보
+  random_reps: 200       # 무작위 판정 점검(f1_random) 반복 횟수
+  vus_random_reps: 20    # 무작위 점수 VUS-PR(vus_pr_random) 반복 횟수
+
 # 이후 단계에서 채움
 # model: 종류, hidden size, 층 수
 # train: lr, batch size, epochs, grad clip
-# detect: 평활 계수, 임계값 방식

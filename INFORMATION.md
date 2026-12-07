@@ -25,14 +25,17 @@ secant/
 │   └── processed/         전처리된 중간 데이터
 ├── scripts/
 │   ├── check_env.py       환경 점검 (패키지 버전 + LSTM 동작 확인)
+│   ├── check_metrics.py   채점 지표 검증 (구간 단위 규칙, VUS 이식 정확성)
 │   └── download_nab.py    NAB 데이터 다운로드
 ├── src/
 │   ├── __init__.py
 │   ├── data.py            로드 → 시간순 분할 → 정규화 → 슬라이딩 윈도우
 │   ├── train.py           학습 루프 (MSE, gradient clipping, early stopping)
 │   ├── detect.py          이상 점수(예측 오차 또는 복원 오차) → 평활(EWMA) → 임계값 판정
-│   ├── evaluate.py        MAE/RMSE + 이상 구간 단위 Precision/Recall/F1
-│   ├── utils.py           시드 고정, config 로드, 경로·로깅
+│   ├── evaluate.py        MAE/RMSE + 이상 구간 단위 Precision/Recall/F1, 실행 진입점
+│   ├── vus.py             VUS-PR/VUS-ROC (Paparrizos et al. 2022 저자 구현 이식)
+│   ├── visualize.py       결과 그림 (test 구간 실제값·예측값 / 점수·임계값 / 이상 구간)
+│   ├── utils.py           시드 고정, config 로드, 경로, 구간(segments) 찾기
 │   └── models/            ★ 모델 하나당 파일 하나
 │       ├── __init__.py    모델 레지스트리 (이름 → 클래스)
 │       ├── base.py        공통 인터페이스
@@ -68,14 +71,19 @@ scripts/download_nab.py → src/data.py → src/models/* + src/train.py → src/
 | 예측 기반 | 윈도우 `(batch, W, features)` → 다음 값 `(batch, h)` | 예측 오차 \|y − ŷ\| | 정상 패턴을 배운 모델이 다음 값을 크게 틀리면 이상 |
 | 복원 기반 | 윈도우 `(batch, W, features)` → 복원된 윈도우 `(batch, W, features)` | 복원 오차 \|x − x̂\| (윈도우 평균) | 정상 윈도우만 복원하도록 배운 모델이 잘 복원하지 못하면 이상 |
 
-두 종류 모두 `src/models/base.py`의 공통 인터페이스를 따르고, 각 모델은 자신이 어느 종류인지 표시합니다.
+두 종류 모두 `src/models/base.py`의 `BaseModel`을 상속합니다. 클래스 속성으로 종류를 표시합니다.
+
+- `kind = "forecast"` 또는 `"reconstruct"`
+- `trainable = True / False`. False면 `train.py`를 거치지 않고 바로 평가합니다.
+
+생성자는 `Model(window, horizon, **kwargs)`, 평가 때는 `model.predict(X)`(numpy 입출력)를 씁니다.
 `train.py`는 종류에 맞는 정답(다음 값 또는 입력 윈도우 자체)으로 손실을 계산하고,
 `detect.py`는 모델 종류와 상관없이 **이상 점수**만 받아 판정합니다.
 
 | 모델 | 파일 | 종류 | 학습 | 역할 | 상태 |
 |---|---|---|---|---|---|
-| Persistence | `persistence.py` | 예측 | ✗ | ŷ = x_t. 가장 단순한 기준선 | ⬜ 예정 |
-| Moving Average | `moving_average.py` | 예측 | ✗ | ŷ = 윈도우 평균 | ⬜ 예정 |
+| Persistence | `persistence.py` | 예측 | ✗ | ŷ = x_t. 가장 단순한 기준선 | ✅ 완료 |
+| Moving Average | `moving_average.py` | 예측 | ✗ | ŷ = 윈도우 평균 (W개 전체) | ✅ 완료 |
 | Window MLP | `mlp.py` | 예측 | ✓ | 윈도우 평탄화 후 FC. 고정 문맥의 한계 확인 | ⬜ 예정 |
 | Vanilla RNN | `rnn.py` | 예측 | ✓ | 은닉 상태 순환. 기울기 소실 비교 대상 | ⬜ 예정 |
 | **LSTM** | `lstm.py` | 예측 | ✓ | **메인 모델 1**. 게이트 + cell state | ⬜ 예정 |
@@ -160,6 +168,90 @@ scripts/download_nab.py → src/data.py → src/models/* + src/train.py → src/
 
 (윈도우 개수, W = 48, h = 1 기준. 확인: `python -m src.data`)
 
+### 이상 판정 (`src/detect.py`)
+
+설정은 `configs/default.yaml`의 `detect`에 있습니다. 파일마다 다음 순서로 판정합니다.
+
+1. **이상 점수**
+   - 예측 기반: |y − ŷ| (h > 1이면 h개 평균)
+   - 복원 기반: |x − x̂| (윈도우 평균)
+2. **(선택) EWMA 평활**: `s_t = α·score_t + (1−α)·s_{t−1}`. 과거 값만 쓰므로 미래 정보가 섞이지 않습니다. 기본값은 꺼짐이고, 효과는 ablation에서 비교합니다.
+   - 참고: val은 이상 구간을 뺀 상태라 시점이 이어지지 않습니다. 평활을 켜면 끊긴 곳 앞뒤가 섞이는 근사가 생깁니다.
+3. **임계값**: val 점수(정상 시점만)의 **99번째 백분위수**(`threshold: percentile`, `q: 99`). 대안은 `mean_std`(평균 + k·표준편차)입니다.
+   - 백분위수를 고른 이유: 오차 분포가 한쪽으로 길게 치우쳐 있어 평균 + 3σ는 잘 맞지 않습니다.
+4. **판정**: test 점수 > 임계값이면 "이상"
+
+### 채점 (`src/evaluate.py`)
+
+지표마다 근거 문헌을 따릅니다. 문헌 그대로가 아니라 우리가 정한 부분은 **(우리 설계)**로 표시했습니다.
+검증 스크립트: `docker compose run --rm secant python scripts/check_metrics.py`
+
+#### ① 이상 구간 단위 Precision / Recall / F1: Hundman et al. (2018) §4.1, telemanom 구현
+
+| 항목 | 규칙 |
+|---|---|
+| 판정 구간 확장 | "이상" 판정 시점마다 앞뒤 `error_buffer`개를 붙인 뒤, 연속된 시점을 하나의 판정 구간으로 묶음. 가까운 판정들이 한 경보로 합쳐짐 (telemanom `error_buffer`, 원 구현 기본값 100) |
+| TP | 이상 구간(라벨 연속 덩어리)과 겹치는 판정 구간이 하나라도 있으면 그 이상 구간 1개. 여러 판정 구간이 겹쳐도 1개 |
+| FN | 겹치는 판정 구간이 없는 이상 구간 |
+| FP | 어떤 이상 구간과도 겹치지 않는 판정 구간 하나당 1개 |
+| P / R / F1 | TP/(TP+FP), TP/(TP+FN), 조화평균. 분모가 0이면 0 |
+
+- **`error_buffer = 6` (우리 설계):** 5분 × 6 = 앞뒤 30분이라, 1시간 안에 나온 판정은 한 경보로 묶입니다. telemanom의 100은 다른 샘플링 간격의 데이터 기준이라 그대로 쓸 수 없습니다. 값에 따른 변화는 ablation에서 확인합니다.
+- 원 구현과 다른 점: telemanom은 길이 1짜리 판정 구간을 버리지만, buffer > 0이면 길이 1인 구간이 생기지 않으므로 차이가 없습니다.
+
+#### ② 무작위 판정 점검 (`f1_random`): 보조 지표, (우리 설계)
+
+- 파일마다 모델과 같은 비율(`flag_rate`)로 무작위 판정하고 ①과 같은 규칙으로 채점, 200회 평균입니다.
+- **목적:** 넓은 이상 구간에서는 "구간 안에 한 점만 맞혀도 인정"하는 규칙이 우연히도 쉽게 높아집니다. Kim et al. (2022) §3.2가 보인 이 현상을 우리 데이터에서 확인하는 용도입니다.
+- **문헌이 권하는 기준선**은 학습하지 않은(무작위 초기화) 모델입니다 (Kim et al. §4.1: 새 모델이 이 기준선을 넘지 못하면 효과를 다시 검토해야 함). Step 4에서 추가합니다.
+
+#### ③ VUS-PR / VUS-ROC (주 지표): Paparrizos et al. (2022), `src/vus.py`
+
+- **왜:** 임계값 기반 지표(①)는 임계값·노이즈·이상 비율에 크게 흔들리고(§3.1), 시점 단위 AUC는 구간형 이상과 라벨 경계의 애매함에 약합니다(§3.2). 논문 Figure 3에는 경계를 넓게 잡는 라벨링의 예로 NAB가 나옵니다.
+- **계산:** 라벨 구간 양옆에 경계에서 멀어질수록 줄어드는 부분 정답(buffer)을 붙여 Range-AUC를 구하고, buffer 길이를 0 ~ 최대 길이로 바꿔 가며 평균합니다.
+- **구현:** 저자 공식 저장소(TheDatumOrg/VUS)의 `RangeAUC_volume_opt`·`find_length`를 계산 로직 그대로 옮겼습니다. tqdm·statsmodels 의존성만 numpy로 대체했습니다.
+  - PyPI `vus` 패키지는 저자 저장소가 아니고 numpy 1.21.6 고정이라 쓰지 않았습니다.
+  - VUS 저장소에는 LICENSE 파일이 없습니다. 같은 저자들의 TSB-UAD 저장소(`TSB_UAD/vus/` 포함, 내용 동일 여부는 미확인)는 Apache 2.0입니다. 출처는 `src/vus.py` 머리말에 명시했습니다.
+- **검증 (`scripts/check_metrics.py`):**
+  - 저자 파일에 함께 있는 단순 반복문 버전(`RangeAUC_volume_opt_mem`)을 옮겨 25개 무작위 사례에서 비교: 최대 차이 2.2e-16
+  - 완벽한 점수 → VUS-ROC·VUS-PR = 1
+  - FFT 자기상관 = 직접 계산, 주기 50인 사인파 → `find_length` = 50
+  - **저자 원본 코드와 직접 비교 (일회성, 별도 컨테이너에서 원본 + statsmodels 설치 후 실행):** 무작위 30개 사례에서 차이 0, 실제 8개 파일에서 `find_length` 결과와 VUS-ROC·VUS-PR이 모두 일치
+- **최대 buffer 길이 = `find_length(파일 시계열)` (저자 기본 규칙):** 자기상관에서 가장 높은 극대의 lag입니다. 극대가 없거나 3~300 범위 밖이면 125입니다.
+  - 주의: CPU 데이터는 노이즈가 커서 몇몇 파일은 6~12처럼 짧은 lag가 잡힙니다(`vus_window` 열). 이런 파일은 buffer가 거의 없어 VUS-PR이 시점 단위 PR-AUC와 비슷해집니다.
+- **`vus_pr_random`:** 균등분포 무작위 점수의 VUS-PR, 20회 평균. 모델 VUS-PR은 이 값과 비교합니다.
+- **참고용:** 시점 단위 PR-AUC(`pr_auc`)와 그 무작위 기준(`pr_auc_random` = 이상 시점 비율, Saito & Rehmsmeier 2015)
+
+#### 기타
+
+| 항목 | 계산 |
+|---|---|
+| MAE, RMSE | test 전체 윈도우, **정규화된 값(z-score) 기준**. 파일마다 값 크기가 0.1 ~ 90으로 달라 원래 단위로는 평균을 낼 수 없음 |
+| flag_rate | test 시점 중 "이상" 판정 비율 (확장 전) |
+| TOTAL 행 | TP/FP/FN은 8개 파일 합계로 P/R/F1 계산(micro, f1_random도 같은 방식). 나머지는 파일 평균 (파일마다 점수 크기가 달라 시점을 합쳐 AUC를 계산하지 않음) |
+
+### Baseline 결과 (Step 3)
+
+| 모델 | MAE | RMSE | TP | FP | FN | Precision | Recall | F1 | F1 무작위 | **VUS-PR** | VUS-PR 무작위 | VUS-ROC | PR-AUC | PR-AUC 무작위 |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| Persistence | 0.823 | 1.369 | 9 | 146 | 1 | 0.058 | 0.900 | 0.109 | 0.067 | **0.223** | 0.203 | 0.535 | 0.198 | 0.177 |
+| Moving Average | 0.666 | 1.297 | 9 | 168 | 1 | 0.051 | 0.900 | 0.096 | 0.064 | **0.271** | 0.203 | 0.538 | 0.247 | 0.177 |
+
+(F1 무작위는 각 모델과 같은 flag_rate 기준이라 모델마다 다름)
+
+**관찰**
+
+- **두 baseline 모두 무작위보다 조금 나은 수준입니다.**
+  - VUS-PR: Persistence +0.020, Moving Average +0.068
+  - F1: Persistence +0.042, Moving Average +0.032
+  - 학습 모델은 이 차이를 얼마나 벌리는지로 평가합니다.
+- **판정 구간 확장(①)으로 FP가 크게 줄었습니다** (Persistence 425 → 146, Moving Average 532 → 168). 1시간 안에 깜빡이듯 반복되던 판정들이 한 경보로 묶였기 때문입니다. asg 파일은 237 → 66입니다.
+- **Recall 0.9는 의미가 거의 없습니다.** NAB 이상 구간이 넓어서(구간당 135 ~ 1,499 시점) 같은 비율로 무작위로 찍어도 거의 모든 구간을 맞힙니다.
+- **cc0c53의 레벨 변화 문제는 예상과 다른 모양으로 나타났습니다.** 예측 기반은 마지막 값을 따라가므로 바뀐 구간 전체가 이상으로 잡히지는 않습니다. 대신 바뀐 뒤 노이즈 폭이 train보다 훨씬 커서 작은 흔들림도 임계값을 넘습니다(flag_rate 16.6%). 학습 모델(train 범위를 벗어난 입력)과 LSTM-AE(복원 기반)에서는 원래 우려한 형태가 나타날 수 있어 Step 4에서 다시 확인합니다.
+- **asg_misconfiguration의 주기적 스파이크가 FP의 가장 큰 원인입니다.** 스파이크 높이가 임계값 근처이고, Persistence는 스파이크가 시작하는 순간을 예측할 수 없습니다. 주기를 배울 수 있는 학습 모델과 비교할 지점입니다.
+- **e47b3b는 이상 구간 이후 원래 수준으로 돌아오는 순간도 FP로 잡힙니다.** 라벨은 상승만 이상으로 표시하므로, 예측 기반 탐지의 구조적 한계입니다.
+- fe7f93은 두 모델 모두 놓쳤고, VUS-PR도 무작위보다 낮습니다(EDA에서 "눈에 띄지 않음"으로 분류한 구간).
+
 ---
 
 ## 4. 주요 설계 결정
@@ -182,6 +274,7 @@ scripts/download_nab.py → src/data.py → src/models/* + src/train.py → src/
 모든 비교는 같은 test set(3장의 방법 A)에서 합니다. 평가 기준을 먼저 고정해야 모델 간 차이를 믿을 수 있기 때문입니다.
 
 1. **Baseline 비교**: 예측 기반 5개 모델의 예측 성능(MAE/RMSE) 및 탐지 성능(Precision/Recall/F1). 처음부터 NAB로만 학습한 LSTM이 이후 실험의 기준
+   - 주 지표는 VUS-PR. 무작위 점검(`vus_pr_random`, `f1_random`)과 **학습하지 않은(무작위 초기화) 모델 기준선**(Kim et al. 2022 §4.1)을 함께 보고
 2. **사전학습-추가 학습 (transfer learning)**
    - 가설: NAB 학습 데이터가 적으므로, UCR anomaly archive로 사전학습한 뒤 NAB로 추가 학습하면 성능이 오른다
    - 비교: NAB만 학습한 LSTM vs UCR 사전학습 + NAB 추가 학습 LSTM
@@ -208,5 +301,9 @@ scripts/download_nab.py → src/data.py → src/models/* + src/train.py → src/
 - Malhotra et al. (2015). *Long Short Term Memory Networks for Anomaly Detection in Time Series.* ESANN.
 - Malhotra et al. (2016). *LSTM-based Encoder-Decoder for Multi-sensor Anomaly Detection.* ICML Anomaly Detection Workshop. arXiv:1607.00148.
 - Wu & Keogh (2021). *Current Time Series Anomaly Detection Benchmarks are Flawed and are Creating the Illusion of Progress.* IEEE TKDE.
-- Hundman et al. (2018). *Detecting Spacecraft Anomalies Using LSTMs and Nonparametric Dynamic Thresholding.* KDD.
+- Hundman et al. (2018). *Detecting Spacecraft Anomalies Using LSTMs and Nonparametric Dynamic Thresholding.* KDD. (구간 단위 채점 규칙 §4.1, 구현 github.com/khundman/telemanom)
+- Kim et al. (2022). *Towards a Rigorous Evaluation of Time-series Anomaly Detection.* AAAI 36(7): 7194-7201.
+- Paparrizos et al. (2022). *Volume Under the Surface: A New Accuracy Evaluation Measure for Time-Series Anomaly Detection.* PVLDB 15(11): 2774-2787. (구현 github.com/TheDatumOrg/VUS)
+- Tatbul et al. (2018). *Precision and Recall for Time Series.* NeurIPS.
+- Saito & Rehmsmeier (2015). *The Precision-Recall Plot Is More Informative than the ROC Plot When Evaluating Binary Classifiers on Imbalanced Datasets.* PLOS ONE 10(3): e0118432.
 - Hochreiter & Schmidhuber (1997). *Long Short-Term Memory.* Neural Computation.
