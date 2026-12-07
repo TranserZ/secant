@@ -216,7 +216,7 @@ scripts/download_nab.py → src/data.py → src/models/* + src/train.py → src/
   - 저자 파일에 함께 있는 단순 반복문 버전(`RangeAUC_volume_opt_mem`)을 옮겨 25개 무작위 사례에서 비교: 최대 차이 2.2e-16
   - 완벽한 점수 → VUS-ROC·VUS-PR = 1
   - FFT 자기상관 = 직접 계산, 주기 50인 사인파 → `find_length` = 50
-  - 한계: 다운로드한 원본 코드를 직접 실행해 비교하는 검증은 실행 환경 보안 정책으로 하지 않았습니다.
+  - **저자 원본 코드와 직접 비교 (일회성, 별도 컨테이너에서 원본 + statsmodels 설치 후 실행):** 무작위 30개 사례에서 차이 0, 실제 8개 파일에서 `find_length` 결과와 VUS-ROC·VUS-PR이 모두 일치
 - **최대 buffer 길이 = `find_length(파일 시계열)` (저자 기본 규칙):** 자기상관에서 가장 높은 극대의 lag입니다. 극대가 없거나 3~300 범위 밖이면 125입니다.
   - 주의: CPU 데이터는 노이즈가 커서 몇몇 파일은 6~12처럼 짧은 lag가 잡힙니다(`vus_window` 열). 이런 파일은 buffer가 거의 없어 VUS-PR이 시점 단위 PR-AUC와 비슷해집니다.
 - **`vus_pr_random`:** 균등분포 무작위 점수의 VUS-PR, 20회 평균. 모델 VUS-PR은 이 값과 비교합니다.
