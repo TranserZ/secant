@@ -1,0 +1,63 @@
+"""실험 요약: results/metrics/<run>.csv 의 TOTAL 행을 모아 표로 만든다.
+
+    python scripts/summarize_runs.py seeds    # seed 반복: 모델별 평균 ± 표준편차
+    python scripts/summarize_runs.py window   # 윈도우 길이 W ablation
+
+결과는 화면에 출력하고 results/metrics/summary_<종류>.csv 로도 저장한다.
+"""
+import sys
+
+import pandas as pd
+
+from src.utils import ROOT
+
+METRICS = ROOT / "results" / "metrics"
+MODELS = ["mlp", "rnn", "lstm", "lstm_ae"]
+COLS = ["mae", "fp", "f1", "f1_random", "flag_rate", "vus_pr", "vus_roc", "pr_auc"]
+SEEDS = [42, 1, 2, 3, 4]          # 42 = config 기본 seed (결과 이름에 seed 표시 없음)
+WINDOWS = [24, 48, 96, 192]       # 48 = config 기본값 (결과 이름에 tag 없음)
+
+
+def total(run):
+    df = pd.read_csv(METRICS / f"{run}.csv")
+    return df[df["file"] == "TOTAL"].iloc[0][[c for c in COLS if c in df]]
+
+
+def seeds():
+    rows, per_seed = [], []
+    for m in MODELS:
+        runs = {s: m if s == 42 else f"{m}_seed{s}" for s in SEEDS}
+        t = pd.DataFrame({s: total(r) for s, r in runs.items()}).T.astype(float)
+        per_seed.append(t["vus_pr"].rename(m))
+        row = {"model": m, "n_seeds": len(t)}
+        for c in t:
+            row[c] = f"{t[c].mean():.3f} ± {t[c].std(ddof=1):.3f}"
+        rows.append(row)
+    out = pd.DataFrame(rows)
+    vus = pd.concat(per_seed, axis=1)
+    print(out.to_string(index=False))
+    print("\nVUS-PR by seed")
+    print(vus.to_string(float_format=lambda v: f"{v:.3f}"))
+    print("\nVUS-PR rank by seed (1 = best)")
+    print(vus.rank(axis=1, ascending=False).astype(int).to_string())
+    return out
+
+
+def window():
+    rows = []
+    for m in MODELS:
+        for w in WINDOWS:
+            run = m if w == 48 else f"{m}_w{w}"
+            rows.append({"model": m, "W": w, **total(run).astype(float).round(3).to_dict()})
+    out = pd.DataFrame(rows)
+    print(out.to_string(index=False))
+    return out
+
+
+if __name__ == "__main__":
+    kind = sys.argv[1] if len(sys.argv) > 1 else ""
+    if kind not in ("seeds", "window"):
+        sys.exit("usage: python scripts/summarize_runs.py seeds|window")
+    df = seeds() if kind == "seeds" else window()
+    df.to_csv(METRICS / f"summary_{kind}.csv", index=False)
+    print(f"\nsaved results/metrics/summary_{kind}.csv")

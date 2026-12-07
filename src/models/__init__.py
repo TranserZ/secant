@@ -3,6 +3,7 @@
 새 모델을 추가하면 아래 MODELS에 한 줄 등록한다.
 """
 from src.models.lstm import LSTMForecaster
+from src.models.lstm_ae import LSTMAutoencoder
 from src.models.mlp import WindowMLP
 from src.models.moving_average import MovingAverage
 from src.models.persistence import Persistence
@@ -14,6 +15,7 @@ MODELS = {
     "mlp": WindowMLP,
     "rnn": VanillaRNN,
     "lstm": LSTMForecaster,
+    "lstm_ae": LSTMAutoencoder,
 }
 
 
