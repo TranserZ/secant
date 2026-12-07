@@ -24,7 +24,9 @@ detect:
     alpha: 0.3           # 작을수록 더 부드럽게
 
 evaluate:
-  random_reps: 200       # 무작위 판정 기준선 반복 횟수
+  error_buffer: 6        # 판정 구간 확장 (telemanom error_buffer). 6 × 5분 = 앞뒤 30분 → 1시간 안의 판정은 한 경보
+  random_reps: 200       # 무작위 판정 점검(f1_random) 반복 횟수
+  vus_random_reps: 20    # 무작위 점수 VUS-PR(vus_pr_random) 반복 횟수
 
 # 이후 단계에서 채움
 # model: 종류, hidden size, 층 수
