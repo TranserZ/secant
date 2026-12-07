@@ -26,19 +26,21 @@ secant/
 ├── scripts/
 │   ├── check_env.py       환경 점검 (패키지 버전 + LSTM 동작 확인)
 │   ├── check_metrics.py   채점 지표 검증 (구간 단위 규칙, VUS 이식 정확성)
+│   ├── check_train.py     학습 코드 점검 (작은 배치 하나를 외우는지)
 │   └── download_nab.py    NAB 데이터 다운로드
 ├── src/
 │   ├── __init__.py
 │   ├── data.py            로드 → 시간순 분할 → 정규화 → 슬라이딩 윈도우
-│   ├── train.py           학습 루프 (MSE, gradient clipping, early stopping)
+│   ├── train.py           학습 루프 (파일별 학습, MSE, Adam, gradient clipping, early stopping)
 │   ├── detect.py          이상 점수(예측 오차 또는 복원 오차) → 평활(EWMA) → 임계값 판정
 │   ├── evaluate.py        MAE/RMSE + 이상 구간 단위 Precision/Recall/F1, 실행 진입점
 │   ├── vus.py             VUS-PR/VUS-ROC (Paparrizos et al. 2022 저자 구현 이식)
 │   ├── visualize.py       결과 그림 (test 구간 실제값·예측값 / 점수·임계값 / 이상 구간)
-│   ├── utils.py           시드 고정, config 로드, 경로, 구간(segments) 찾기
+│   ├── utils.py           시드 고정, config 로드(+ 명령줄 덮어쓰기), 경로, 구간(segments) 찾기
 │   └── models/            ★ 모델 하나당 파일 하나
 │       ├── __init__.py    모델 레지스트리 (이름 → 클래스)
-│       ├── base.py        공통 인터페이스
+│       ├── base.py        공통 인터페이스 (+ RevIN 적용)
+│       ├── revin.py       RevIN: 윈도우별 정규화 (Kim T. et al., ICLR 2022)
 │       ├── persistence.py
 │       ├── moving_average.py
 │       ├── mlp.py
@@ -47,9 +49,9 @@ secant/
 │       └── lstm_ae.py     (추가 예정) LSTM Autoencoder
 ├── notebooks/             EDA, 결과 시각화 (계산은 src/에서 import)
 ├── results/
-│   ├── checkpoints/       학습된 가중치 (.pt)
+│   ├── checkpoints/       학습된 가중치 (.pt, git에 올리지 않음)
 │   ├── figures/           보고서·영상용 그래프
-│   └── metrics/           모델·설정별 수치 결과 (CSV)
+│   └── metrics/           모델·설정별 수치 결과 (CSV), train_logs/ (epoch별 손실)
 └── history/               날짜별 작업 기록 (사용법: history/instruction.md)
 ```
 
@@ -77,6 +79,8 @@ scripts/download_nab.py → src/data.py → src/models/* + src/train.py → src/
 - `trainable = True / False`. False면 `train.py`를 거치지 않고 바로 평가합니다.
 
 생성자는 `Model(window, horizon, **kwargs)`, 평가 때는 `model.predict(X)`(numpy 입출력)를 씁니다.
+각 모델은 `net(x)`만 구현하고, `forward()`는 `BaseModel`이 맡습니다. `revin=True`면 `net()` 앞뒤로
+RevIN 정규화·역정규화를 붙입니다(아래 "RevIN" 참고).
 `train.py`는 종류에 맞는 정답(다음 값 또는 입력 윈도우 자체)으로 손실을 계산하고,
 `detect.py`는 모델 종류와 상관없이 **이상 점수**만 받아 판정합니다.
 
@@ -84,15 +88,48 @@ scripts/download_nab.py → src/data.py → src/models/* + src/train.py → src/
 |---|---|---|---|---|---|
 | Persistence | `persistence.py` | 예측 | ✗ | ŷ = x_t. 가장 단순한 기준선 | ✅ 완료 |
 | Moving Average | `moving_average.py` | 예측 | ✗ | ŷ = 윈도우 평균 (W개 전체) | ✅ 완료 |
-| Window MLP | `mlp.py` | 예측 | ✓ | 윈도우 평탄화 후 FC. 고정 문맥의 한계 확인 | ⬜ 예정 |
-| Vanilla RNN | `rnn.py` | 예측 | ✓ | 은닉 상태 순환. 기울기 소실 비교 대상 | ⬜ 예정 |
-| **LSTM** | `lstm.py` | 예측 | ✓ | **메인 모델 1**. 게이트 + cell state | ⬜ 예정 |
+| Window MLP | `mlp.py` | 예측 | ✓ | 윈도우 평탄화 후 FC(ReLU). 고정 문맥의 한계 확인 | ✅ 완료 |
+| Vanilla RNN | `rnn.py` | 예측 | ✓ | 은닉 상태 순환(tanh). 기울기 소실 비교 대상 | ✅ 완료 |
+| **LSTM** | `lstm.py` | 예측 | ✓ | **메인 모델 1**. 게이트 + cell state | ✅ 완료 |
 | **LSTM-AE** | `lstm_ae.py` | 복원 | ✓ | **메인 모델 2**. LSTM 인코더가 윈도우를 짧은 벡터(latent)로 압축하고 LSTM 디코더가 다시 복원. LSTM + Autoencoder 결합 | ⬜ 예정 |
+
+학습 모델(MLP, RNN, LSTM)은 공정한 비교를 위해 크기를 맞춥니다: hidden 64, 2층, dropout 0.2, RevIN 사용
+(`configs/default.yaml`의 `model`). 마지막 층은 모두 Linear(hidden → h)입니다.
+
+### 학습 (`src/train.py`)
+
+| 항목 | 설정 | 이유 |
+|---|---|---|
+| 학습 단위 | **파일마다 모델 하나** (8개) | Hundman et al. (2018)이 채널마다 모델을 따로 학습한 방식. 서버마다 정상 패턴이 다름 |
+| 손실 / 최적화 | MSE / Adam (lr 0.001), batch 64 | |
+| gradient clipping | norm 1.0 | 기울기 폭발 방지 (강의 슬라이드 58-59). 아래 점검에서 실제로 필요함을 확인 |
+| early stopping | val 손실(이상 구간을 뺀 정상 윈도우)이 10 epoch 동안 나아지지 않으면 중단, 가장 좋았던 가중치로 복원 | overfitting 방지 |
+| 재현성 | 파일마다 같은 seed로 초기화·셔플 | |
+
+- **학습 코드 점검** (`scripts/check_train.py`): 윈도우 64개만으로 dropout 없이 1,500 step 학습하면 세 모델 모두 손실이 0까지 떨어짐을 확인 (Karpathy, 2019의 "작은 배치 하나를 외우는지" 점검).
+  - 같은 점검에서 **clipping 없이 lr 3e-3이면 vanilla RNN의 손실이 0.107에서 멈추고, clipping 1.0이면 ~0으로 떨어짐**. 강의의 기울기 폭발 내용을 우리 데이터에서 확인한 사례
+- 손실 곡선: `results/figures/<model>/loss_<파일>.png`. 8개 파일 모두 3분 안에 학습 (CPU)
+
+### RevIN (`src/models/revin.py`)
+
+Kim T. et al. (ICLR 2022)의 Reversible Instance Normalization. 공식 구현(ts-kim/RevIN)과 같은 계산입니다.
+
+1. 입력 윈도우마다 자기 평균 μ, 표준편차 σ로 정규화하고 학습 가능한 γ, β를 적용: x̃ = γ·(x − μ)/σ + β
+2. 모델이 x̃로 예측
+3. 예측값을 거꾸로 되돌림: ŷ = (ŷ̃ − β)/γ · σ + μ
+
+**도입 이유: test에서 값 수준이 학습 범위를 크게 벗어나는 파일이 있습니다** (z-score 기준 test 평균: cc0c53 +14.2, e47b3b +5.9, ac20cd +2.0, 5f5533 −1.5).
+RNN과 LSTM은 은닉 상태가 tanh로 −1 ~ 1에 묶여 있어 예측값이 학습 때 본 범위를 벗어나지 못합니다.
+RevIN 없이 학습한 LSTM은 cc0c53(실제 −2.7 ~ 54.4)에서 −1.3 ~ 0.6만 예측했고, 그 결과 test의 60%를 이상으로 판정했습니다.
+RevIN을 쓰면 모델은 값의 크기가 아니라 모양만 학습합니다.
+
+- 한계: 수준이 갑자기 바뀌는 순간은 큰 오차로 잡히지만, 바뀐 수준이 계속되는 구간은 "정상"으로 따라갑니다. 지속되는 수준 변화는 복원 기반(LSTM-AE)과 비교할 지점
+- Persistence와 Moving Average는 평행이동·배율에 영향받지 않는 모델이라 RevIN을 붙여도 결과가 같아 적용하지 않음
 
 ### 새 모델 추가 방법
 
 1. `src/models/<model_name>.py` 파일을 새로 만든다.
-2. `base.py`의 인터페이스를 따르는 클래스를 구현하고, 종류(예측/복원)를 지정한다.
+2. `BaseModel`을 상속해 `net(x)`를 구현하고, 종류(예측/복원)와 `trainable`을 지정한다. 생성자는 `**kwargs`를 `super().__init__`에 넘긴다(RevIN 옵션).
 3. `src/models/__init__.py` 레지스트리에 등록한다.
 4. `configs/`에서 `model.name: <model_name>`으로 선택한다.
 5. 이 문서의 모델 표와 `history/`에 기록한다.
@@ -252,6 +289,43 @@ scripts/download_nab.py → src/data.py → src/models/* + src/train.py → src/
 - **e47b3b는 이상 구간 이후 원래 수준으로 돌아오는 순간도 FP로 잡힙니다.** 라벨은 상승만 이상으로 표시하므로, 예측 기반 탐지의 구조적 한계입니다.
 - fe7f93은 두 모델 모두 놓쳤고, VUS-PR도 무작위보다 낮습니다(EDA에서 "눈에 띄지 않음"으로 분류한 구간).
 
+### 학습 모델 결과 (Step 4)
+
+모두 같은 test set, 같은 임계값 규칙(val 99 백분위)입니다. "학습 안 함"은 같은 구조를 무작위 초기화 그대로 평가한 기준선입니다 (Kim et al. AAAI 2022 §4.1).
+
+| 모델 | MAE | RMSE | TP | FP | F1 | F1 무작위 | flag_rate | **VUS-PR** | VUS-ROC | PR-AUC |
+|---|---|---|---|---|---|---|---|---|---|---|
+| Persistence | 0.823 | 1.369 | 9 | 146 | 0.109 | 0.067 | 0.039 | 0.223 | 0.535 | 0.198 |
+| Moving Average | 0.666 | 1.297 | 9 | 168 | 0.096 | 0.064 | 0.050 | 0.271 | 0.538 | 0.247 |
+| MLP | **0.473** | **1.069** | 9 | 180 | 0.090 | 0.064 | 0.036 | 0.301 | 0.580 | 0.277 |
+| RNN | 0.490 | 1.077 | 9 | 179 | 0.091 | 0.066 | 0.039 | 0.297 | 0.586 | 0.273 |
+| **LSTM** | 0.492 | 1.071 | 9 | 179 | 0.091 | 0.065 | 0.044 | **0.307** | **0.588** | **0.280** |
+| MLP 학습 안 함 | 0.645 | 1.317 | 9 | 183 | 0.089 | 0.062 | 0.045 | 0.271 | 0.547 | 0.247 |
+| RNN 학습 안 함 | 0.656 | 1.336 | 9 | 180 | 0.090 | 0.063 | 0.049 | 0.271 | 0.545 | 0.247 |
+| LSTM 학습 안 함 | 0.653 | 1.318 | 9 | 174 | 0.093 | 0.063 | 0.049 | 0.271 | 0.543 | 0.247 |
+
+무작위 기준: VUS-PR 0.203, PR-AUC 0.177. 학습 모델은 RevIN 사용, 모든 모델 FN 1 (fe7f93).
+
+**Ablation: RevIN 유무** (`--set model.revin=false --tag norevin`)
+
+| 모델 | RevIN | MAE | FP | F1 | flag_rate | VUS-PR |
+|---|---|---|---|---|---|---|
+| MLP | ✓ / ✗ | 0.473 / 0.831 | 180 / 147 | 0.090 / 0.108 | 0.036 / 0.147 | 0.301 / 0.331 |
+| RNN | ✓ / ✗ | 0.490 / 2.921 | 179 / 140 | 0.091 / 0.113 | 0.039 / 0.275 | 0.297 / 0.282 |
+| LSTM | ✓ / ✗ | 0.492 / 3.056 | 179 / 126 | 0.091 / 0.124 | 0.044 / 0.287 | 0.307 / 0.291 |
+
+파일별 VUS-PR (LSTM, RevIN ✓ / ✗): 5f5533 0.355 / 0.101, e47b3b 0.261 / 0.099, cc0c53 0.446 / 0.420, ac20cd 0.369 / 0.527, asg 0.410 / 0.539.
+
+**관찰**
+
+- **학습하면 예측은 확실히 좋아집니다.** MAE 0.47 ~ 0.49로 Moving Average(0.666)와 학습 안 한 모델(~0.65)보다 낮습니다.
+- **탐지 성능의 향상은 작습니다.** VUS-PR 0.30 ~ 0.31로, 학습 안 한 모델(0.271)보다 +0.03 ~ 0.04, 무작위(0.203)보다 +0.10입니다. F1은 오히려 baseline보다 낮고(FP 증가), 모든 모델이 무작위 F1보다 +0.03 정도만 높습니다. 예측을 잘하는 것과 이상을 잘 찾는 것이 같지 않다는 점을 보여 줍니다.
+- **LSTM ≈ RNN ≈ MLP.** 세 모델의 차이(VUS-PR 0.297 ~ 0.307)는 seed에 따른 변동보다 작을 수 있어, 순위를 주장하려면 여러 seed 반복이 필요합니다(`--seed`). W = 48(4시간)은 MLP로도 충분히 다룰 수 있는 짧은 문맥이라 LSTM의 장점(긴 의존성)이 드러나지 않았을 가능성이 있습니다 → W ablation.
+- **학습 안 한 모델 + RevIN은 Moving Average와 같아집니다** (VUS-PR 0.271로 동일). 무작위 가중치의 출력이 0 근처라 역정규화하면 윈도우 평균이 되기 때문입니다. RevIN 없이 학습 안 한 모델도 VUS-PR 0.27, F1 0.105로 baseline과 비슷했습니다. Kim et al.이 지적한 대로, 학습하지 않은 모델도 이 정도 점수를 받으므로 이 값이 비교 기준입니다.
+- **RevIN 없는 모델의 F1·FP·일부 VUS-PR이 더 좋아 보이는 것은 착시에 가깝습니다.** 수준이 이동한 파일에서 test의 30 ~ 68%를 연속으로 "이상"으로 판정하면, 그 긴 판정이 한 구간으로 묶여 FP는 적게, TP는 쉽게 세어집니다. 운영에서는 쓸 수 없는 탐지기입니다. 그래서 RevIN을 기본값으로 둡니다. 다만 asg, ac20cd처럼 RevIN이 VUS-PR을 낮춘 파일도 있어 결과를 그대로 보고합니다.
+- **asg의 주기적 스파이크는 학습 모델에서도 FP의 대부분입니다** (LSTM 94개 중). 학습 모델의 VUS-PR(0.41)은 Persistence(0.23)보다 높아 점수 순서는 나아졌지만, 고정 임계값에서는 FP가 줄지 않았습니다.
+- fe7f93은 모든 모델이 놓쳤습니다.
+
 ---
 
 ## 4. 주요 설계 결정
@@ -265,6 +339,9 @@ scripts/download_nab.py → src/data.py → src/models/* + src/train.py → src/
 | 모델과 탐지 규칙 분리 (`models/` vs `detect.py`) | 모델 × 임계값 방식 조합 실험을 코드 수정 없이 수행. 예측 기반·복원 기반도 같은 탐지 코드로 비교 |
 | test = 마지막 40% (방법 A) | test 이상 구간을 5개 → 10개로 늘려 평가 신뢰도 확보. 모든 실험은 이 test set으로 비교 (3장) |
 | train·val 안의 이상 구간은 마스킹 (학습·임계값 계산에서 제외) | LSTM-AE가 이상까지 잘 복원하도록 배우면 복원 오차가 커지지 않아 탐지가 안 됨. 공정한 비교를 위해 모든 모델에 똑같이 적용. test 라벨은 채점에만 사용 |
+| 파일마다 모델을 따로 학습 | 서버마다 정상 패턴이 다름. Hundman et al. (2018)의 채널별 모델과 같은 방식 |
+| 학습 모델에 RevIN 적용 (기본값) | test에서 값 수준이 학습 범위를 벗어나는 파일이 있음. tanh 기반 RNN/LSTM은 이를 따라가지 못해 test 대부분을 이상으로 판정. 끈 결과는 ablation으로 보고 |
+| 학습하지 않은 모델을 기준선으로 보고 (`--untrained`) | Kim et al. (AAAI 2022) §4.1. 학습 효과를 분리해서 보기 위함 |
 | overfitting은 dropout, early stopping, weight decay로 대응 | Autoencoder는 overfitting 해결 도구가 아니라 이상 탐지 방식으로 사용. overfitting 여부는 먼저 train/val loss 곡선으로 확인 |
 
 ---
@@ -291,6 +368,8 @@ scripts/download_nab.py → src/data.py → src/models/* + src/train.py → src/
    - 오차 평활 유무
    - 정적 vs 동적 임계값
    - gradient clipping 유무
+   - RevIN 유무 (완료, 2장 결과)
+   - seed 반복 (MLP/RNN/LSTM 차이가 seed 변동보다 큰지)
    - dropout / early stopping 유무 (overfitting 대응 효과)
 
 ---
@@ -302,7 +381,9 @@ scripts/download_nab.py → src/data.py → src/models/* + src/train.py → src/
 - Malhotra et al. (2016). *LSTM-based Encoder-Decoder for Multi-sensor Anomaly Detection.* ICML Anomaly Detection Workshop. arXiv:1607.00148.
 - Wu & Keogh (2021). *Current Time Series Anomaly Detection Benchmarks are Flawed and are Creating the Illusion of Progress.* IEEE TKDE.
 - Hundman et al. (2018). *Detecting Spacecraft Anomalies Using LSTMs and Nonparametric Dynamic Thresholding.* KDD. (구간 단위 채점 규칙 §4.1, 구현 github.com/khundman/telemanom)
-- Kim et al. (2022). *Towards a Rigorous Evaluation of Time-series Anomaly Detection.* AAAI 36(7): 7194-7201.
+- Kim et al. (2022). *Towards a Rigorous Evaluation of Time-series Anomaly Detection.* AAAI 36(7): 7194-7201. (학습하지 않은 모델 기준선 §4.1)
+- Kim T., Kim J., Tae Y., Park C., Choi J.-H., Choo J. (2022). *Reversible Instance Normalization for Accurate Time-Series Forecasting against Distribution Shift.* ICLR. (구현 github.com/ts-kim/RevIN)
+- Karpathy (2019). *A Recipe for Training Neural Networks.* karpathy.github.io/2019/04/25/recipe (작은 배치 overfit 점검)
 - Paparrizos et al. (2022). *Volume Under the Surface: A New Accuracy Evaluation Measure for Time-Series Anomaly Detection.* PVLDB 15(11): 2774-2787. (구현 github.com/TheDatumOrg/VUS)
 - Tatbul et al. (2018). *Precision and Recall for Time Series.* NeurIPS.
 - Saito & Rehmsmeier (2015). *The Precision-Recall Plot Is More Informative than the ROC Plot When Evaluating Binary Classifiers on Imbalanced Datasets.* PLOS ONE 10(3): e0118432.

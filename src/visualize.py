@@ -38,3 +38,20 @@ def plot_detection(f, a, kind, title, path):
     fig.tight_layout()
     fig.savefig(path, dpi=120)
     plt.close(fig)
+
+
+def plot_losses(hist, title, path):
+    """epoch별 train/val 손실 곡선. val이 다시 오르기 시작하면 overfitting, 둘 다 높으면 underfitting."""
+    fig, ax = plt.subplots(figsize=(6, 3.5))
+    ax.plot(hist["epoch"], hist["train_loss"], label="train")
+    ax.plot(hist["epoch"], hist["val_loss"], label="val (normal windows)")
+    best = hist.loc[hist["val_loss"].idxmin()]
+    ax.axvline(best["epoch"], color="gray", ls="--", lw=0.8, label=f"best epoch {int(best['epoch'])}")
+    ax.set_xlabel("epoch")
+    ax.set_ylabel("MSE (z-score)")
+    ax.set_yscale("log")
+    ax.set_title(title, fontsize=9)
+    ax.legend(fontsize=8)
+    fig.tight_layout()
+    fig.savefig(path, dpi=120)
+    plt.close(fig)

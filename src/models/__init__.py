@@ -2,12 +2,18 @@
 
 새 모델을 추가하면 아래 MODELS에 한 줄 등록한다.
 """
+from src.models.lstm import LSTMForecaster
+from src.models.mlp import WindowMLP
 from src.models.moving_average import MovingAverage
 from src.models.persistence import Persistence
+from src.models.rnn import VanillaRNN
 
 MODELS = {
     "persistence": Persistence,
     "moving_average": MovingAverage,
+    "mlp": WindowMLP,
+    "rnn": VanillaRNN,
+    "lstm": LSTMForecaster,
 }
 
 
