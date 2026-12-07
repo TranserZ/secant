@@ -23,6 +23,9 @@ detect:
     enabled: false       # 평활 효과는 Step 7 ablation에서 비교
     alpha: 0.3           # 작을수록 더 부드럽게
 
+evaluate:
+  random_reps: 200       # 무작위 판정 기준선 반복 횟수
+
 # 이후 단계에서 채움
 # model: 종류, hidden size, 층 수
 # train: lr, batch size, epochs, grad clip
