@@ -37,13 +37,15 @@ docker compose build
 docker compose run --rm secant python scripts/check_env.py   # 버전 출력 + "LSTM forward OK" 확인
 ```
 
-> ⚠️ 아래 2~5단계는 구현 진행 중입니다. 명령은 예정된 인터페이스이며, 구현되면 갱신합니다.
-
 ### 2. 데이터 다운로드
 
 ```bash
-docker compose run --rm secant python scripts/download_nab.py   # data/raw/ 에 CSV와 라벨 저장
+docker compose run --rm secant python scripts/download_nab.py   # data/raw/ 에 CPU 사용률 CSV 11개와 라벨 저장
 ```
+
+데이터 탐색 결과는 `notebooks/01_eda.ipynb`에 있습니다.
+
+> ⚠️ 아래 3~5단계는 구현 진행 중입니다. 명령은 예정된 인터페이스이며, 구현되면 갱신합니다.
 
 ### 3. 학습
 
