@@ -9,9 +9,22 @@ import yaml
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def load_config(path):
+def load_config(path, overrides=()):
+    """YAML config를 읽고, "섹션.키=값" 형태의 덮어쓰기를 적용한다 (ablation용).
+    예: load_config("configs/default.yaml", ["model.revin=false", "data.window=96"])
+    """
     with open(path) as f:
-        return yaml.safe_load(f)
+        cfg = yaml.safe_load(f)
+    for item in overrides:
+        key, value = item.split("=", 1)
+        *parents, last = key.split(".")
+        node = cfg
+        for k in parents:
+            node = node[k]
+        if last not in node:
+            raise KeyError(f"unknown config key '{key}'")
+        node[last] = yaml.safe_load(value)
+    return cfg
 
 
 def set_seed(seed):

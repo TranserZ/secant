@@ -56,14 +56,20 @@ docker compose run --rm secant python -m src.evaluate --model moving_average
 - 그림: `results/figures/<model>/<파일>.png` (test 구간의 실제값·예측값, 이상 점수·임계값, 이상 구간)
 - 임계값·평활 설정은 `configs/default.yaml`의 `detect`
 
-> ⚠️ 아래 4단계는 구현 진행 중입니다. 명령은 예정된 인터페이스이며, 구현되면 갱신합니다.
-
-### 4. 학습 모델 (MLP, RNN, LSTM, LSTM-AE)
+### 4. 학습 모델 (MLP, RNN, LSTM)
 
 ```bash
-docker compose run --rm secant python -m src.train --model lstm
-docker compose run --rm secant python -m src.evaluate --model lstm
+docker compose run --rm secant python scripts/check_train.py            # 학습 코드 점검 (작은 배치를 외우는지)
+docker compose run --rm secant python -m src.train --model lstm         # 파일 8개 각각 학습 (mlp, rnn, lstm)
+docker compose run --rm secant python -m src.evaluate --model lstm      # 학습한 모델 평가
+docker compose run --rm secant python -m src.evaluate --model lstm --untrained   # 학습하지 않은 같은 모델 (기준선)
 ```
+
+- 가중치: `results/checkpoints/<model>/<파일>.pt` (git에 올리지 않음. 각자 학습해서 생성)
+- 손실 기록·곡선: `results/metrics/train_logs/<model>/`, `results/figures/<model>/loss_<파일>.png`
+- 모델 크기·학습 설정은 `configs/default.yaml`의 `model`, `train`. `--seed N`으로 다른 seed 실행 (결과 이름에 `_seedN`)
+
+> LSTM-AE는 구현 예정입니다.
 
 ### 5. 시각화 (Jupyter)
 

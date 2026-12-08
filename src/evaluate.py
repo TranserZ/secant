@@ -2,6 +2,8 @@
 
     python -m src.evaluate --model persistence
     python -m src.evaluate --model moving_average --config configs/default.yaml
+    python -m src.evaluate --model lstm               # 먼저 python -m src.train --model lstm
+    python -m src.evaluate --model lstm --untrained   # 학습하지 않은 LSTM (기준선)
 
 출력
     results/metrics/<model>.csv          파일별 점수 + TOTAL(8개 파일 합계) 행
@@ -19,7 +21,7 @@
     - 모델과 같은 비율(flag_rate)로 무작위 판정 → 같은 규칙으로 채점, evaluate.random_reps 회 평균
     - 넓은 이상 구간에서는 한 점만 맞혀도 구간을 인정하는 규칙이 우연히 쉽게 높아진다는 점
       (Kim et al., AAAI 2022 §3.2)을 우리 데이터에서 확인하는 용도
-    - 문헌이 권하는 기준선(학습하지 않은 모델, Kim et al. §4.1)은 Step 4에서 추가
+    - 문헌이 권하는 기준선(학습하지 않은 모델, Kim et al. §4.1)은 --untrained 로 평가
 
 3) VUS-PR / VUS-ROC (주 지표) — Paparrizos et al. (PVLDB 2022), src/vus.py
     - 임계값 없이, 라벨 경계에 buffer를 0 ~ 최대 길이까지 바꿔 가며 계산한 Range-AUC의 평균
@@ -142,21 +144,54 @@ def total_row(rows):
     return total
 
 
-def run(model_name, cfg):
-    set_seed(cfg["seed"])
-    d = cfg["data"]
-    model = build_model(model_name, window=d["window"], horizon=d["horizon"])
-    if model.trainable:
-        raise NotImplementedError(f"'{model_name}' needs training (train.py, Step 4).")
+def load_models(model_name, cfg, untrained=False, seed=None, tag=""):
+    """파일 이름 → 평가할 모델을 돌려주는 함수.
 
-    fig_dir = FIGURES_DIR / model_name
+    - 학습이 필요 없는 모델(persistence 등): 모든 파일에 같은 모델
+    - 학습한 모델: results/checkpoints/<run>/<file>.pt 를 불러옴 (python -m src.train 먼저 실행)
+    - untrained=True: 학습하지 않은(무작위 초기화) 같은 구조의 모델 — Kim et al. (AAAI 2022) §4.1 기준선
+    """
+    import torch
+    from src.train import ckpt_path, run_name
+
+    d = cfg["data"]
+    seed = cfg["seed"] if seed is None else seed
+    probe = build_model(model_name, window=d["window"], horizon=d["horizon"])
+    if not probe.trainable:
+        if untrained:
+            raise ValueError(f"'{model_name}' has no weights; --untrained applies to trainable models.")
+        return lambda name: probe
+    def get(name):
+        set_seed(seed)
+        model = build_model(model_name, window=d["window"], horizon=d["horizon"], **cfg["model"])
+        if not untrained:
+            path = ckpt_path(run_name(model_name, cfg, seed, tag=tag), name)
+            if not path.exists():
+                raise FileNotFoundError(f"{path.relative_to(ROOT)} not found. "
+                                        f"run: python -m src.train --model {model_name}"
+                                        + (f" --tag {tag}" if tag else ""))
+            model.load_state_dict(torch.load(path, map_location="cpu"))
+        return model
+    return get
+
+
+def run(model_name, cfg, untrained=False, seed=None, tag=""):
+    from src.train import run_name
+
+    seed = cfg["seed"] if seed is None else seed
+    get_model = load_models(model_name, cfg, untrained, seed, tag)
+    run = run_name(model_name, cfg, seed, untrained, tag)
+    set_seed(cfg["seed"])
+
+    fig_dir = FIGURES_DIR / run
     fig_dir.mkdir(parents=True, exist_ok=True)
     rng = np.random.default_rng(cfg["seed"])
     rows = []
     for name, f in load_dataset(cfg).items():
+        model = get_model(name)
         row, arrays = evaluate_file(model, f, cfg, rng)
         rows.append(row)
-        plot_detection(f, arrays, model.kind, title=f"{model_name} | {row['file']}",
+        plot_detection(f, arrays, model.kind, title=f"{run} | {row['file']}",
                        path=fig_dir / f"{row['file']}.png")
 
     df = pd.DataFrame(rows + [total_row(rows)])
@@ -165,7 +200,7 @@ def run(model_name, cfg):
             "vus_pr", "vus_pr_random", "vus_roc", "vus_window", "pr_auc", "pr_auc_random"]
     df = df[[c for c in cols if c in df]]
     METRICS_DIR.mkdir(parents=True, exist_ok=True)
-    out = METRICS_DIR / f"{model_name}.csv"
+    out = METRICS_DIR / f"{run}.csv"
     df.to_csv(out, index=False, float_format="%.4f")
     return df, out
 
@@ -174,9 +209,15 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--model", required=True)
     parser.add_argument("--config", default="configs/default.yaml")
+    parser.add_argument("--untrained", action="store_true",
+                        help="학습하지 않은(무작위 초기화) 모델로 평가 (Kim et al. 2022 §4.1 기준선)")
+    parser.add_argument("--seed", type=int, default=None, help="체크포인트/초기화 seed. 기본값: config의 seed")
+    parser.add_argument("--set", nargs="*", default=[], metavar="KEY=VALUE",
+                        help="config 덮어쓰기 (학습 때와 같은 값을 줘야 함), 예: model.revin=false")
+    parser.add_argument("--tag", default="", help="학습 때 붙인 --tag")
     args = parser.parse_args()
 
-    df, out = run(args.model, load_config(args.config))
+    df, out = run(args.model, load_config(args.config, args.set), args.untrained, args.seed, args.tag)
     with pd.option_context("display.width", 200, "display.max_columns", None):
         print(df.to_string(index=False, float_format=lambda v: f"{v:.3f}"))
-    print(f"\nsaved {out.relative_to(ROOT)}  and  results/figures/{args.model}/")
+    print(f"\nsaved {out.relative_to(ROOT)}  and  results/figures/{out.stem}/")

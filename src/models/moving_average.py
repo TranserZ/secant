@@ -6,5 +6,5 @@ class MovingAverage(BaseModel):
     kind = "forecast"
     trainable = False
 
-    def forward(self, x):                       # (N, W, 1)
+    def net(self, x):                           # (N, W, 1)
         return x.mean(dim=1).expand(-1, self.horizon)  # (N, h)

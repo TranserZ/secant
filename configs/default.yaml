@@ -28,6 +28,16 @@ evaluate:
   random_reps: 200       # 무작위 판정 점검(f1_random) 반복 횟수
   vus_random_reps: 20    # 무작위 점수 VUS-PR(vus_pr_random) 반복 횟수
 
-# 이후 단계에서 채움
-# model: 종류, hidden size, 층 수
-# train: lr, batch size, epochs, grad clip
+model:                 # 학습 모델(mlp, rnn, lstm) 공통. 공정한 비교를 위해 크기를 맞춤
+  hidden: 64
+  layers: 2
+  dropout: 0.2
+  revin: true          # 윈도우별 정규화 (Kim et al., ICLR 2022). test에서 값 수준이 학습 범위를 벗어나는 파일 대응
+
+train:
+  lr: 0.001              # Adam
+  weight_decay: 0.0
+  batch_size: 64
+  max_epochs: 100
+  patience: 10           # val 손실이 이 epoch 동안 나아지지 않으면 중단 (early stopping)
+  grad_clip: 1.0         # gradient norm 상한 (기울기 폭발 방지, 강의 슬라이드 58-59). 0이면 끔
