@@ -1,7 +1,9 @@
 """실험 요약: results/metrics/<run>.csv 의 TOTAL 행을 모아 표로 만든다.
 
     python scripts/summarize_runs.py seeds    # seed 반복: 모델별 평균 ± 표준편차
+    python scripts/summarize_runs.py seeds ewma   # 같은 seed 반복을 --eval-tag ewma 평가 결과로
     python scripts/summarize_runs.py window   # 윈도우 길이 W ablation
+    python scripts/summarize_runs.py smoothing  # 이상 점수 평활 (없음 / EWMA / 윈도우 평균)
 
 결과는 화면에 출력하고 results/metrics/summary_<종류>.csv 로도 저장한다.
 """
@@ -23,10 +25,11 @@ def total(run):
     return df[df["file"] == "TOTAL"].iloc[0][[c for c in COLS if c in df]]
 
 
-def seeds():
+def seeds(eval_tag=""):
     rows, per_seed = [], []
     for m in MODELS:
-        runs = {s: m if s == 42 else f"{m}_seed{s}" for s in SEEDS}
+        sfx = f"_{eval_tag}" if eval_tag else ""
+        runs = {s: (m if s == 42 else f"{m}_seed{s}") + sfx for s in SEEDS}
         t = pd.DataFrame({s: total(r) for s, r in runs.items()}).T.astype(float)
         per_seed.append(t["vus_pr"].rename(m))
         row = {"model": m, "n_seeds": len(t)}
@@ -54,10 +57,26 @@ def window():
     return out
 
 
+def smoothing():
+    rows = []
+    for m in ["persistence", "moving_average", *MODELS, "lstm_untrained", "lstm_ae_untrained"]:
+        for sm in ["none", "ewma", "mean"]:
+            run = m if sm == "none" else f"{m}_{sm}"
+            rows.append({"model": m, "smooth": sm, **total(run).astype(float).round(3).to_dict()})
+    out = pd.DataFrame(rows)
+    print(out.to_string(index=False))
+    print("\nVUS-PR")
+    print(out.pivot(index="model", columns="smooth", values="vus_pr")
+          .loc[out["model"].unique(), ["none", "ewma", "mean"]].to_string())
+    return out
+
+
 if __name__ == "__main__":
     kind = sys.argv[1] if len(sys.argv) > 1 else ""
-    if kind not in ("seeds", "window"):
-        sys.exit("usage: python scripts/summarize_runs.py seeds|window")
-    df = seeds() if kind == "seeds" else window()
-    df.to_csv(METRICS / f"summary_{kind}.csv", index=False)
-    print(f"\nsaved results/metrics/summary_{kind}.csv")
+    if kind not in ("seeds", "window", "smoothing"):
+        sys.exit("usage: python scripts/summarize_runs.py seeds|window|smoothing")
+    extra = sys.argv[2] if kind == "seeds" and len(sys.argv) > 2 else ""
+    df = seeds(extra) if kind == "seeds" else {"window": window, "smoothing": smoothing}[kind]()
+    name = f"summary_{kind}" + (f"_{extra}" if extra else "")
+    df.to_csv(METRICS / f"{name}.csv", index=False)
+    print(f"\nsaved results/metrics/{name}.csv")

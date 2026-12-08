@@ -23,19 +23,30 @@ def anomaly_score(kind, X, y, out):
     raise ValueError(f"unknown model kind '{kind}'")
 
 
-def ewma(score, alpha):
+def ewma(score, span):
     """지수가중 이동평균. 과거 값만 쓰는 인과적(causal) 평활이라 미래 정보가 섞이지 않는다.
 
-    s_t = alpha * score_t + (1 − alpha) * s_{t−1}
-    alpha가 작을수록 더 부드러워진다.
+    s_t = α·score_t + (1 − α)·s_{t−1},  α = 2 / (span + 1)  (pandas의 span 규칙)
+    Hundman et al. (2018)이 예측 오차를 평활한 방식 (telemanom: ewm(span=...)).
     """
-    return pd.Series(score).ewm(alpha=alpha, adjust=False).mean().to_numpy()
+    return pd.Series(score).ewm(span=span, adjust=False).mean().to_numpy()
+
+
+def window_mean(score, span):
+    """직전 span개 점수의 평균 (인과적). LSTM-AE 점수가 윈도우 W개의 오차 평균인 것과 같은 모양 (우리 설계)."""
+    return pd.Series(score).rolling(span, min_periods=1).mean().to_numpy()
 
 
 def smooth(score, cfg_detect):
-    """config에서 EWMA가 켜져 있으면 평활, 꺼져 있으면 그대로 반환."""
-    e = cfg_detect.get("ewma", {})
-    return ewma(score, e["alpha"]) if e.get("enabled", False) else score
+    """config의 detect.smooth.method에 따라 평활. none이면 그대로 반환."""
+    sm = cfg_detect.get("smooth", {"method": "none"})
+    if sm["method"] == "none":
+        return score
+    if sm["method"] == "ewma":
+        return ewma(score, sm["span"])
+    if sm["method"] == "mean":
+        return window_mean(score, sm["span"])
+    raise ValueError(f"unknown smoothing method '{sm['method']}'")
 
 
 def fit_threshold(val_score, cfg_detect):

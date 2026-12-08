@@ -19,9 +19,9 @@ detect:
   threshold: percentile  # percentile | mean_std
   q: 99                  # percentile: val 점수의 q번째 백분위수
   k: 3                   # mean_std: 평균 + k × 표준편차
-  ewma:
-    enabled: false       # 평활 효과는 Step 7 ablation에서 비교
-    alpha: 0.3           # 작을수록 더 부드럽게
+  smooth:
+    method: none         # none | ewma (Hundman et al. 2018) | mean (직전 span개 평균). 효과는 ablation에서 비교
+    span: 48             # ewma: α = 2/(span+1), mean: 평균할 개수. 48 = W
 
 evaluate:
   error_buffer: 6        # 판정 구간 확장 (telemanom error_buffer). 6 × 5분 = 앞뒤 30분 → 1시간 안의 판정은 한 경보
