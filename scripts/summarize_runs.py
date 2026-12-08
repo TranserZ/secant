@@ -6,6 +6,7 @@
     python scripts/summarize_runs.py smoothing  # 이상 점수 평활 (없음 / EWMA / 윈도우 평균)
     python scripts/summarize_runs.py pretrain   # UCR 사전학습 → NAB 추가 학습 (LSTM)
     python scripts/summarize_runs.py ablation   # latent, h, clipping, dropout, early stopping, 임계값 방식
+    python scripts/summarize_runs.py extra      # h 3/6, dropout 0, 앙상블의 seed 반복 (기본 LSTM·LSTM-AE와 비교)
 
 결과는 화면에 출력하고 results/metrics/summary_<종류>.csv 로도 저장한다.
 """
@@ -120,11 +121,38 @@ def ablation():
     return out
 
 
+def extra():
+    """seed 5개 평균 ± 표준편차: 기본 LSTM / LSTM-AE 대비 h 3, h 6, dropout 0, 앙상블. 평활 없음 / EWMA."""
+    bases = [("lstm", "LSTM (default)"), ("lstm_h3", "LSTM h = 3"), ("lstm_h6", "LSTM h = 6"),
+             ("lstm_nodrop", "LSTM dropout 0"), ("lstm_ae", "LSTM-AE (default)"),
+             ("ens_lstm+lstm_ae", "ensemble LSTM + LSTM-AE")]
+    rows = []
+    for base, label in bases:
+        for sm in ["none", "ewma"]:
+            sfx = "" if sm == "none" else "_ewma"
+            runs = [(base if s == 42 else f"{base}_seed{s}") + sfx for s in SEEDS]
+            have = [r for r in runs if (METRICS / f"{r}.csv").exists()]
+            if not have:
+                continue
+            t = pd.DataFrame([total(r) for r in have]).astype(float)
+            row = {"setting": label, "smooth": sm, "n": len(t)}
+            for c in ["mae", "fp", "f1", "flag_rate", "vus_pr", "vus_roc", "pr_auc"]:
+                if c not in t:          # 복원 기반·앙상블에는 MAE 없음
+                    row[c] = "–"
+                    continue
+                row[c] = f"{t[c].mean():.3f} ± {t[c].std(ddof=1):.3f}" if len(t) > 1 else f"{t[c].iloc[0]:.3f}"
+            rows.append(row)
+    out = pd.DataFrame(rows)
+    print(out.to_string(index=False))
+    return out
+
+
 if __name__ == "__main__":
     kind = sys.argv[1] if len(sys.argv) > 1 else ""
-    kinds = {"window": window, "smoothing": smoothing, "pretrain": pretrain, "ablation": ablation}
+    kinds = {"window": window, "smoothing": smoothing, "pretrain": pretrain, "ablation": ablation,
+             "extra": extra}
     if kind != "seeds" and kind not in kinds:
-        sys.exit("usage: python scripts/summarize_runs.py seeds|window|smoothing|pretrain|ablation")
+        sys.exit("usage: python scripts/summarize_runs.py seeds|window|smoothing|pretrain|ablation|extra")
     extra = sys.argv[2] if kind == "seeds" and len(sys.argv) > 2 else ""
     df = seeds(extra) if kind == "seeds" else kinds[kind]()
     name = f"summary_{kind}" + (f"_{extra}" if extra else "")

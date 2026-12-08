@@ -107,10 +107,13 @@ def forecast_metrics(y, y_hat):
 def evaluate_file(model, f, cfg, rng):
     """파일 하나: val로 임계값 → test 판정 → 점수 계산. 그림에 필요한 배열도 함께 반환."""
     (Xv, yv, _), (Xt, yt, tt) = f["val"], f["test"]
-    out_v, out_t = model.predict(Xv), model.predict(Xt)
-
-    score_v = smooth(anomaly_score(model.kind, Xv, yv, out_v), cfg["detect"])
-    score_t = smooth(anomaly_score(model.kind, Xt, yt, out_t), cfg["detect"])
+    if hasattr(model, "scores"):        # 점수를 직접 내는 객체 (src/ensemble.py)
+        score_v, score_t = model.scores(f, cfg)
+        out_t = None
+    else:
+        out_v, out_t = model.predict(Xv), model.predict(Xt)
+        score_v = smooth(anomaly_score(model.kind, Xv, yv, out_v), cfg["detect"])
+        score_t = smooth(anomaly_score(model.kind, Xt, yt, out_t), cfg["detect"])
     threshold = fit_threshold(score_v, cfg["detect"])
     pred = detect(score_t, threshold)
     label = f["label"][tt]
@@ -181,6 +184,11 @@ def run(model_name, cfg, untrained=False, seed=None, tag="", eval_tag=""):
     seed = cfg["seed"] if seed is None else seed
     get_model = load_models(model_name, cfg, untrained, seed, tag)
     run = run_name(model_name, cfg, seed, untrained, tag) + (f"_{eval_tag}" if eval_tag else "")
+    return evaluate_all(get_model, run, cfg)
+
+
+def evaluate_all(get_model, run, cfg):
+    """get_model(파일 이름) → 모델(또는 점수 객체)로 8개 파일을 평가하고 results/metrics/<run>.csv 저장."""
     set_seed(cfg["seed"])
 
     fig_dir = FIGURES_DIR / run

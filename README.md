@@ -76,10 +76,13 @@ docker compose run --rm secant sh scripts/run_experiments.sh seeds     # seed 1~
 docker compose run --rm secant sh scripts/run_experiments.sh window    # W = 24, 96, 192
 docker compose run --rm secant sh scripts/run_experiments.sh smoothing # 이상 점수 평활 (EWMA / 윈도우 평균), 평가만
 docker compose run --rm secant sh scripts/run_experiments.sh ablation  # latent, h, clipping, dropout, early stopping
+docker compose run --rm secant sh scripts/run_experiments.sh ablation_seeds  # h 3/6, dropout 0 seed 반복
+docker compose run --rm secant sh scripts/run_experiments.sh ensemble  # LSTM + LSTM-AE 점수 앙상블 (seeds 실행 후)
 docker compose run --rm secant python scripts/summarize_runs.py seeds  # → results/metrics/summary_seeds.csv
 docker compose run --rm secant python scripts/summarize_runs.py window
 docker compose run --rm secant python scripts/summarize_runs.py smoothing
 docker compose run --rm secant python scripts/summarize_runs.py ablation
+docker compose run --rm secant python scripts/summarize_runs.py extra   # ablation seed 반복 + 앙상블
 ```
 
 UCR 사전학습 → NAB 추가 학습 (LSTM):

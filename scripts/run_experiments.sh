@@ -5,6 +5,8 @@
 #   docker compose run --rm secant sh scripts/run_experiments.sh smoothing   (학습한 기본 모델 필요, 평가만)
 #   docker compose run --rm secant sh scripts/run_experiments.sh pretrain all|similar   (UCR 사전학습 → NAB 추가 학습)
 #   docker compose run --rm secant sh scripts/run_experiments.sh ablation  (latent, h, clipping, dropout, early stopping)
+#   docker compose run --rm secant sh scripts/run_experiments.sh ablation_seeds  (ablation 중 차이가 컸던 설정의 seed 반복)
+#   docker compose run --rm secant sh scripts/run_experiments.sh ensemble  (LSTM + LSTM-AE 점수 앙상블, seeds 실행 후, 평가만)
 # 결과: results/metrics/<run>.csv → python scripts/summarize_runs.py 로 요약
 set -e
 MODELS="mlp rnn lstm lstm_ae"
@@ -69,5 +71,19 @@ case "$1" in
     one lstm nodrop model.dropout=0.0
     one lstm noes train.patience=100 train.restore_best=false   # early stopping 없음: 100 epoch 학습, 마지막 가중치 사용
     ;;
-  *) echo "usage: $0 seeds|window|smoothing|pretrain|ablation"; exit 1 ;;
+  ablation_seeds)   # seed 42 ablation에서 차이가 컸던 h 3/6, dropout 0을 seed 1~4로 반복
+    for s in 1 2 3 4; do
+      for spec in "h3 data.horizon=3" "h6 data.horizon=6" "nodrop model.dropout=0.0"; do
+        set -- $spec; tag="$1"; kv="$2"
+        python -m src.train --model lstm --seed $s --set "$kv" --tag "$tag"
+        python -m src.evaluate --model lstm --seed $s --set "$kv" --tag "$tag" > /dev/null
+        python -m src.evaluate --model lstm --seed $s --set "$kv" detect.smooth.method=ewma --tag "$tag" --eval-tag ewma > /dev/null
+      done
+    done ;;
+  ensemble)   # 같은 seed의 LSTM과 LSTM-AE 점수를 정규화해 평균
+    for s in 42 1 2 3 4; do
+      python -m src.ensemble --members lstm lstm_ae --seed $s > /dev/null
+      python -m src.ensemble --members lstm lstm_ae --seed $s --set detect.smooth.method=ewma --eval-tag ewma > /dev/null
+    done ;;
+  *) echo "usage: $0 seeds|window|smoothing|pretrain|ablation|ablation_seeds|ensemble"; exit 1 ;;
 esac
