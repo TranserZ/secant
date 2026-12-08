@@ -56,11 +56,11 @@ docker compose run --rm secant python -m src.evaluate --model moving_average
 - 그림: `results/figures/<model>/<파일>.png` (test 구간의 실제값·예측값, 이상 점수·임계값, 이상 구간)
 - 임계값·평활 설정은 `configs/default.yaml`의 `detect`
 
-### 4. 학습 모델 (MLP, RNN, LSTM)
+### 4. 학습 모델 (MLP, RNN, LSTM, LSTM-AE)
 
 ```bash
 docker compose run --rm secant python scripts/check_train.py            # 학습 코드 점검 (작은 배치를 외우는지)
-docker compose run --rm secant python -m src.train --model lstm         # 파일 8개 각각 학습 (mlp, rnn, lstm)
+docker compose run --rm secant python -m src.train --model lstm         # 파일 8개 각각 학습 (mlp, rnn, lstm, lstm_ae)
 docker compose run --rm secant python -m src.evaluate --model lstm      # 학습한 모델 평가
 docker compose run --rm secant python -m src.evaluate --model lstm --untrained   # 학습하지 않은 같은 모델 (기준선)
 ```
@@ -69,7 +69,14 @@ docker compose run --rm secant python -m src.evaluate --model lstm --untrained  
 - 손실 기록·곡선: `results/metrics/train_logs/<model>/`, `results/figures/<model>/loss_<파일>.png`
 - 모델 크기·학습 설정은 `configs/default.yaml`의 `model`, `train`. `--seed N`으로 다른 seed 실행 (결과 이름에 `_seedN`)
 
-> LSTM-AE는 구현 예정입니다.
+반복 실험 (seed 5개, 윈도우 길이 W ablation)과 요약:
+
+```bash
+docker compose run --rm secant sh scripts/run_experiments.sh seeds     # seed 1~4 추가 학습·평가
+docker compose run --rm secant sh scripts/run_experiments.sh window    # W = 24, 96, 192
+docker compose run --rm secant python scripts/summarize_runs.py seeds  # → results/metrics/summary_seeds.csv
+docker compose run --rm secant python scripts/summarize_runs.py window
+```
 
 ### 5. 시각화 (Jupyter)
 

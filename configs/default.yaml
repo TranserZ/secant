@@ -32,6 +32,7 @@ model:                 # 학습 모델(mlp, rnn, lstm) 공통. 공정한 비교�
   hidden: 64
   layers: 2
   dropout: 0.2
+  latent: 16           # LSTM-AE 압축 벡터 크기 (W = 48 → 16). 다른 모델은 무시
   revin: true          # 윈도우별 정규화 (Kim et al., ICLR 2022). test에서 값 수준이 학습 범위를 벗어나는 파일 대응
 
 train:

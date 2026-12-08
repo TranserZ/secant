@@ -14,7 +14,11 @@ from src.data import load_dataset
 from src.models import build_model
 from src.utils import load_config, set_seed
 
-STEPS, N = 1500, 64
+N = 64
+# (step 수, 통과 기준: 마지막 손실 < 기준 × 첫 손실)
+# LSTM-AE는 디코더가 같은 latent만 반복해서 받아 윈도우 전체를 만들어야 해서 수렴이 느림.
+# 측정: 1,500 step 0.114 → 0.062, 5,000 step → 0.011 (latent = W로 병목을 없애도 비슷) → 버그가 아니라 느린 수렴
+SETTINGS = {"mlp": (1500, 0.05), "rnn": (1500, 0.05), "lstm": (1500, 0.05), "lstm_ae": (5000, 0.15)}
 
 
 def main():
@@ -26,7 +30,7 @@ def main():
     print(f"file {f['name']}  batch {tuple(X.shape)}")
 
     ok = True
-    for name in ["mlp", "rnn", "lstm"]:
+    for name, (steps, ratio) in SETTINGS.items():
         set_seed(cfg["seed"])
         model = build_model(name, window=d["window"], horizon=d["horizon"],
                             **{**cfg["model"], "dropout": 0.0})
@@ -34,15 +38,15 @@ def main():
         loss_fn = nn.MSELoss()
         model.train()
         first = None
-        for _ in range(STEPS):
+        for _ in range(steps):
             opt.zero_grad()
-            loss = loss_fn(model(X), y)
+            loss = loss_fn(model(X), y if model.kind == "forecast" else X)
             loss.backward()
             nn.utils.clip_grad_norm_(model.parameters(), cfg["train"]["grad_clip"])
             opt.step()
             first = loss.item() if first is None else first
         last = loss.item()
-        passed = last < 0.05 * first
+        passed = last < ratio * first
         ok &= passed
         print(f"{name:<5} loss {first:.4f} → {last:.5f}  {'OK' if passed else 'FAIL'}")
     assert ok, "a model could not overfit a single small batch"
