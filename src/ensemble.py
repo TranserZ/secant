@@ -3,6 +3,7 @@
     python -m src.ensemble --members lstm lstm_ae
     python -m src.ensemble --members lstm lstm_ae --set detect.smooth.method=ewma --eval-tag ewma
     python -m src.ensemble --members lstm lstm_ae --seed 1
+    python -m src.ensemble --members lstm lstm_ae --tag global    # global model끼리
 
 파일마다
 1. 각 모델의 val·test 이상 점수 (평활 설정이 있으면 모델별로 먼저 평활)
@@ -39,10 +40,10 @@ class EnsembleScorer:
         return np.mean(zs_v, axis=0), np.mean(zs_t, axis=0)
 
 
-def run(members, cfg, seed=None, eval_tag=""):
+def run(members, cfg, seed=None, eval_tag="", tag=""):
     seed = cfg["seed"] if seed is None else seed
-    getters = [load_models(m, cfg, seed=seed) for m in members]
-    run = "ens_" + "+".join(members)
+    getters = [load_models(m, cfg, seed=seed, tag=tag) for m in members]
+    run = "ens_" + "+".join(members) + (f"_{tag}" if tag else "")
     if seed != cfg["seed"]:
         run += f"_seed{seed}"
     if eval_tag:
@@ -57,7 +58,8 @@ if __name__ == "__main__":
     parser.add_argument("--seed", type=int, default=None)
     parser.add_argument("--set", nargs="*", default=[], metavar="KEY=VALUE")
     parser.add_argument("--eval-tag", default="")
+    parser.add_argument("--tag", default="", help="구성 모델의 학습 tag, 예: global, loso")
     args = parser.parse_args()
-    df, out = run(args.members, load_config(args.config, args.set), args.seed, args.eval_tag)
+    df, out = run(args.members, load_config(args.config, args.set), args.seed, args.eval_tag, args.tag)
     print(df[df["file"] == "TOTAL"].to_string(index=False))
     print(f"\nsaved {out.name}")

@@ -8,6 +8,7 @@
     python scripts/summarize_runs.py ablation   # latent, h, clipping, dropout, early stopping, 임계값 방식
     python scripts/summarize_runs.py extra      # h 3/6, dropout 0, 앙상블의 seed 반복 (기본 LSTM·LSTM-AE와 비교)
     python scripts/summarize_runs.py delay      # 탐지 지연 (분) + 경보 품질, 주요 모델
+    python scripts/summarize_runs.py global     # 서버별 모델 vs global model vs leave-one-server-out
 
 결과는 화면에 출력하고 results/metrics/summary_<종류>.csv 로도 저장한다.
 """
@@ -167,12 +168,52 @@ def delay():
     return out
 
 
+def _scope_runs(base, scope, sm):
+    """학습 단위별 실행 이름 목록 (있는 것만). scope: server | global | loso"""
+    tag = "" if scope == "server" else f"_{scope}"
+    sfx = "" if sm == "none" else "_ewma"
+    runs = [(base + tag if s == 42 else f"{base}{tag}_seed{s}") + sfx for s in SEEDS]
+    return [r for r in runs if (METRICS / f"{r}.csv").exists()]
+
+
+def global_():
+    """모델 × 학습 단위 × 평활: seed 평균 ± 표준편차. 파일별 VUS-PR 비교는 summary_global_files.csv"""
+    models = [("rnn", "RNN"), ("lstm", "LSTM"), ("lstm_ae", "LSTM-AE"), ("ens_lstm+lstm_ae", "Ensemble")]
+    scopes = [("server", "per-server"), ("global", "global"), ("loso", "leave-one-server-out")]
+    rows, files = [], []
+    for base, label in models:
+        for scope, slabel in scopes:
+            for sm in ["none", "ewma"]:
+                runs = _scope_runs(base, scope, sm)
+                if not runs:
+                    continue
+                t = pd.DataFrame([total(r) for r in runs]).astype(float)
+                row = {"model": label, "training": slabel, "smooth": sm, "n_seeds": len(t)}
+                for c in ["mae", "fp", "precision", "recall", "f1", "vus_pr", "vus_roc", "delay_median_min"]:
+                    if c not in t:
+                        row[c] = "–"
+                    else:
+                        row[c] = f"{t[c].mean():.3f}" + (f" ± {t[c].std(ddof=1):.3f}" if len(t) > 1 else "")
+                rows.append(row)
+                per = pd.concat([pd.read_csv(METRICS / f"{r}.csv").set_index("file")["vus_pr"] for r in runs], axis=1)
+                files.append(per.mean(axis=1).rename(f"{label} | {slabel} | {sm}"))
+    out = pd.DataFrame(rows)
+    print(out.to_string(index=False))
+    fdf = pd.concat(files, axis=1).T
+    fdf.columns = [c.replace("ec2_cpu_utilization_", "").replace("rds_cpu_utilization_", "")
+                   .replace("cpu_utilization_asg_misconfiguration", "asg") for c in fdf.columns]
+    print("\nVUS-PR by file (seed mean)")
+    print(fdf.to_string(float_format=lambda v: f"{v:.3f}"))
+    fdf.to_csv(METRICS / "summary_global_files.csv", float_format="%.4f")
+    return out
+
+
 if __name__ == "__main__":
     kind = sys.argv[1] if len(sys.argv) > 1 else ""
     kinds = {"window": window, "smoothing": smoothing, "pretrain": pretrain, "ablation": ablation,
-             "extra": extra, "delay": delay}
+             "extra": extra, "delay": delay, "global": global_}
     if kind != "seeds" and kind not in kinds:
-        sys.exit("usage: python scripts/summarize_runs.py seeds|window|smoothing|pretrain|ablation|extra|delay")
+        sys.exit("usage: python scripts/summarize_runs.py seeds|window|smoothing|pretrain|ablation|extra|delay|global")
     extra = sys.argv[2] if kind == "seeds" and len(sys.argv) > 2 else ""
     df = seeds(extra) if kind == "seeds" else kinds[kind]()
     name = f"summary_{kind}" + (f"_{extra}" if extra else "")

@@ -4,6 +4,8 @@
     python -m src.train --model rnn --seed 1
     python -m src.train --model lstm --set model.revin=false --tag norevin   # ablation
     python -m src.train --model lstm --init results/checkpoints/pretrain/lstm_all.pt --tag pt_all   # fine-tuning
+    python -m src.train --model lstm --scope global      # 8개 서버 전체로 모델 하나 (평가: --tag global)
+    python -m src.train --model lstm --scope loso        # 서버 하나씩 빼고 학습 (평가: --tag loso)
 
 - 손실: MSE. 정답은 모델 종류에 따라 다음 h개 값(forecast) 또는 입력 윈도우 자체(reconstruct)
 - 최적화: Adam, gradient norm clipping (기울기 폭발 방지, 강의 슬라이드 58-59)
@@ -20,10 +22,11 @@ import argparse
 import copy
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 import torch
 from torch import nn
-from torch.utils.data import DataLoader, TensorDataset
+from torch.utils.data import DataLoader, TensorDataset, WeightedRandomSampler
 
 from src.data import load_dataset
 from src.models import build_model
@@ -62,18 +65,26 @@ def _eval_loss(model, X, y, loss_fn, batch_size=4096):
     return total / len(X)
 
 
-def fit(model, train, val, t, seed):
-    """학습 루프. train·val = (X, y, ...) numpy, t = 학습 설정(config의 train 형식).
+def fit(model, train, val, t, seed, weights=None):
+    """학습 루프. train = (X, y, ...) numpy, t = 학습 설정(config의 train 형식).
+    val = (X, y, ...) 하나, 또는 그런 묶음의 리스트(파일별) — 리스트면 val 손실 = 파일별 손실의 평균.
+    weights가 있으면 윈도우마다 그 비율로 복원 추출 (epoch당 샘플 수 = 전체 윈도우 수).
     반환: (가장 좋은 val 손실의 모델, epoch별 손실 DataFrame). max_epochs = 0이면 학습 없이 그대로 반환."""
     Xtr, ytr = (torch.as_tensor(a, dtype=torch.float32) for a in train[:2])
-    Xv, yv = (torch.as_tensor(a, dtype=torch.float32) for a in val[:2])
+    groups = val if isinstance(val, list) else [val]
+    groups = [tuple(torch.as_tensor(a, dtype=torch.float32) for a in g[:2]) for g in groups]
     loss_fn = nn.MSELoss()
+    val_loss_of = lambda m: float(np.mean([_eval_loss(m, Xv, yv, loss_fn) for Xv, yv in groups]))
     if t["max_epochs"] == 0:
-        return model, pd.DataFrame([{"epoch": 0, "train_loss": float("nan"),
-                                     "val_loss": _eval_loss(model, Xv, yv, loss_fn)}])
+        return model, pd.DataFrame([{"epoch": 0, "train_loss": float("nan"), "val_loss": val_loss_of(model)}])
 
-    loader = DataLoader(TensorDataset(Xtr, ytr), batch_size=t["batch_size"], shuffle=True,
-                        generator=torch.Generator().manual_seed(seed))
+    gen = torch.Generator().manual_seed(seed)
+    if weights is None:
+        loader = DataLoader(TensorDataset(Xtr, ytr), batch_size=t["batch_size"], shuffle=True, generator=gen)
+    else:
+        sampler = WeightedRandomSampler(torch.as_tensor(weights, dtype=torch.double), num_samples=len(Xtr),
+                                        replacement=True, generator=gen)
+        loader = DataLoader(TensorDataset(Xtr, ytr), batch_size=t["batch_size"], sampler=sampler)
     opt = torch.optim.Adam(model.parameters(), lr=t["lr"], weight_decay=t["weight_decay"])
 
     best, best_state, wait, history = float("inf"), None, 0, []
@@ -88,7 +99,7 @@ def fit(model, train, val, t, seed):
                 nn.utils.clip_grad_norm_(model.parameters(), t["grad_clip"])
             opt.step()
             total += loss.item() * len(xb)
-        val_loss = _eval_loss(model, Xv, yv, loss_fn)
+        val_loss = val_loss_of(model)
         history.append({"epoch": epoch, "train_loss": total / len(Xtr), "val_loss": val_loss})
 
         if val_loss < best:
@@ -140,6 +151,55 @@ def run(model_name, cfg, seed, tag="", init=None):
     return pd.DataFrame(summary)
 
 
+def fit_pooled(model_name, files, cfg, seed):
+    """여러 파일의 train 윈도우를 합쳐 모델 하나를 학습 (global model).
+
+    - 파일 간 균형: 윈도우 가중치 = 1 / 그 파일의 train 윈도우 수 → 각 파일이 같은 비중으로 뽑힘
+      (asg 파일의 윈도우가 다른 파일의 약 5배라 그대로 합치면 한 서버에 치우침)
+    - early stopping의 val 손실 = 파일별 val 손실의 평균 (같은 이유)
+    """
+    set_seed(seed)
+    d = cfg["data"]
+    model = build_model(model_name, window=d["window"], horizon=d["horizon"], **cfg["model"])
+    X = np.concatenate([f["train"][0] for f in files])
+    y = np.concatenate([f["train"][1] for f in files])
+    w = np.concatenate([np.full(len(f["train"][0]), 1.0 / len(f["train"][0])) for f in files])
+    return fit(model, (X, y), [f["val"] for f in files], cfg["train"], seed, weights=w)
+
+
+def _save_logs(run, stem, hist):
+    (LOG_DIR / run).mkdir(parents=True, exist_ok=True)
+    hist.to_csv(LOG_DIR / run / f"{stem}.csv", index=False, float_format="%.6f")
+    (FIGURES_DIR / run).mkdir(parents=True, exist_ok=True)
+    plot_losses(hist, title=f"{run} | {stem}", path=FIGURES_DIR / run / f"loss_{stem}.png")
+    best = hist.loc[hist["val_loss"].idxmin()]
+    print(f"{stem:<38} epochs {len(hist):>3}  best {int(best['epoch']):>3}  "
+          f"train {best['train_loss']:.4f}  val {best['val_loss']:.4f}", flush=True)
+
+
+def run_global(model_name, cfg, seed):
+    """8개 파일 전체로 모델 하나 → results/checkpoints/<model>_global[_seed<n>]/global.pt
+    (평가 때 모든 파일이 이 가중치를 씀, 임계값은 파일별)"""
+    run = run_name(model_name, cfg, seed, tag="global")
+    model, hist = fit_pooled(model_name, list(load_dataset(cfg).values()), cfg, seed)
+    (CKPT_DIR / run).mkdir(parents=True, exist_ok=True)
+    torch.save(model.state_dict(), CKPT_DIR / run / "global.pt")
+    _save_logs(run, "global", hist)
+
+
+def run_loso(model_name, cfg, seed):
+    """leave-one-server-out: 파일 하나를 빼고 나머지 7개로 학습 → 뺀 파일 이름으로 저장
+    (뺀 파일은 학습·early stopping에 전혀 쓰지 않음. 정규화 통계·임계값만 그 파일의 train·val 정상 시점으로 계산)"""
+    run = run_name(model_name, cfg, seed, tag="loso")
+    data = load_dataset(cfg)
+    for held in data:
+        model, hist = fit_pooled(model_name, [f for n, f in data.items() if n != held], cfg, seed)
+        path = ckpt_path(run, held)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        torch.save(model.state_dict(), path)
+        _save_logs(run, Path(held).stem, hist)
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--model", required=True)
@@ -148,11 +208,21 @@ if __name__ == "__main__":
     parser.add_argument("--set", nargs="*", default=[], metavar="KEY=VALUE",
                         help="config 덮어쓰기, 예: model.revin=false data.window=96")
     parser.add_argument("--tag", default="", help="결과 이름에 붙일 표시 (ablation 구분용)")
+    parser.add_argument("--scope", default="file", choices=["file", "global", "loso"],
+                        help="file: 파일마다 모델(기본) / global: 8개 파일 전체로 모델 하나 / "
+                             "loso: 파일 하나를 빼고 학습 (뺀 파일로 평가)")
     parser.add_argument("--init", default=None,
                         help="시작 가중치 (사전학습 체크포인트, src/pretrain.py). --set train.max_epochs=0이면 추가 학습 없이 저장")
     args = parser.parse_args()
 
     cfg = load_config(args.config, args.set)
     seed = cfg["seed"] if args.seed is None else args.seed
-    run(args.model, cfg, seed, args.tag, args.init)
-    print(f"\nsaved results/checkpoints/{run_name(args.model, cfg, seed, tag=args.tag)}/")
+    if args.scope == "global":
+        run_global(args.model, cfg, seed)
+        print(f"\nsaved results/checkpoints/{run_name(args.model, cfg, seed, tag='global')}/global.pt")
+    elif args.scope == "loso":
+        run_loso(args.model, cfg, seed)
+        print(f"\nsaved results/checkpoints/{run_name(args.model, cfg, seed, tag='loso')}/")
+    else:
+        run(args.model, cfg, seed, args.tag, args.init)
+        print(f"\nsaved results/checkpoints/{run_name(args.model, cfg, seed, tag=args.tag)}/")

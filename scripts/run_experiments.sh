@@ -8,6 +8,9 @@
 #   docker compose run --rm secant sh scripts/run_experiments.sh ablation_seeds  (ablation 중 차이가 컸던 설정의 seed 반복)
 #   docker compose run --rm secant sh scripts/run_experiments.sh ensemble  (LSTM + LSTM-AE 점수 앙상블, seeds 실행 후, 평가만)
 #   docker compose run --rm secant sh scripts/run_experiments.sh delay     (탐지 지연 열을 넣어 주요 결과 재평가, 평가만)
+#   docker compose run --rm secant sh scripts/run_experiments.sh global "lstm lstm_ae rnn"   (8개 서버로 모델 하나, seed 5개)
+#   docker compose run --rm secant sh scripts/run_experiments.sh global_ensemble            (global LSTM + LSTM-AE 앙상블)
+#   docker compose run --rm secant sh scripts/run_experiments.sh loso "lstm lstm_ae" "42"   (서버 하나씩 빼고 학습)
 # 결과: results/metrics/<run>.csv → python scripts/summarize_runs.py 로 요약
 set -e
 MODELS="mlp rnn lstm lstm_ae"
@@ -96,5 +99,20 @@ case "$1" in
       python -m src.ensemble --members lstm lstm_ae --seed $s > /dev/null
       python -m src.ensemble --members lstm lstm_ae --seed $s --set detect.smooth.method=ewma --eval-tag ewma > /dev/null
     done ;;
-  *) echo "usage: $0 seeds|window|smoothing|pretrain|ablation|ablation_seeds|ensemble|delay"; exit 1 ;;
+  global|loso)   # $2 = 모델 목록, $3 = seed 목록 (기본 42 1 2 3 4). 평가는 평활 없음 + EWMA
+    scope="$1"; seeds="${3:-42 1 2 3 4}"
+    for s in $seeds; do
+      for m in $2; do
+        python -m src.train --model "$m" --seed $s --scope "$scope"
+        python -m src.evaluate --model "$m" --seed $s --tag "$scope" > /dev/null
+        python -m src.evaluate --model "$m" --seed $s --tag "$scope" --set detect.smooth.method=ewma --eval-tag ewma > /dev/null
+      done
+    done ;;
+  global_ensemble|loso_ensemble)   # $2 = seed 목록 (기본 42 1 2 3 4)
+    tag="${1%_ensemble}"
+    for s in ${2:-42 1 2 3 4}; do
+      python -m src.ensemble --members lstm lstm_ae --seed $s --tag "$tag" > /dev/null
+      python -m src.ensemble --members lstm lstm_ae --seed $s --tag "$tag" --set detect.smooth.method=ewma --eval-tag ewma > /dev/null
+    done ;;
+  *) echo "usage: $0 seeds|window|smoothing|pretrain|ablation|ablation_seeds|ensemble|delay|global|loso|global_ensemble|loso_ensemble"; exit 1 ;;
 esac

@@ -224,6 +224,8 @@ def load_models(model_name, cfg, untrained=False, seed=None, tag=""):
         model = build_model(model_name, window=d["window"], horizon=d["horizon"], **cfg["model"])
         if not untrained:
             path = ckpt_path(run_name(model_name, cfg, seed, tag=tag), name)
+            if not path.exists() and (path.parent / "global.pt").exists():
+                path = path.parent / "global.pt"          # global model: 모든 파일이 같은 가중치
             if not path.exists():
                 raise FileNotFoundError(f"{path.relative_to(ROOT)} not found. "
                                         f"run: python -m src.train --model {model_name}"
