@@ -74,8 +74,10 @@ docker compose run --rm secant python -m src.evaluate --model lstm --untrained  
 ```bash
 docker compose run --rm secant sh scripts/run_experiments.sh seeds     # seed 1~4 추가 학습·평가
 docker compose run --rm secant sh scripts/run_experiments.sh window    # W = 24, 96, 192
+docker compose run --rm secant sh scripts/run_experiments.sh smoothing # 이상 점수 평활 (EWMA / 윈도우 평균), 평가만
 docker compose run --rm secant python scripts/summarize_runs.py seeds  # → results/metrics/summary_seeds.csv
 docker compose run --rm secant python scripts/summarize_runs.py window
+docker compose run --rm secant python scripts/summarize_runs.py smoothing
 ```
 
 ### 5. 시각화 (Jupyter)

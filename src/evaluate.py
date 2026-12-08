@@ -175,12 +175,12 @@ def load_models(model_name, cfg, untrained=False, seed=None, tag=""):
     return get
 
 
-def run(model_name, cfg, untrained=False, seed=None, tag=""):
+def run(model_name, cfg, untrained=False, seed=None, tag="", eval_tag=""):
     from src.train import run_name
 
     seed = cfg["seed"] if seed is None else seed
     get_model = load_models(model_name, cfg, untrained, seed, tag)
-    run = run_name(model_name, cfg, seed, untrained, tag)
+    run = run_name(model_name, cfg, seed, untrained, tag) + (f"_{eval_tag}" if eval_tag else "")
     set_seed(cfg["seed"])
 
     fig_dir = FIGURES_DIR / run
@@ -215,9 +215,12 @@ if __name__ == "__main__":
     parser.add_argument("--set", nargs="*", default=[], metavar="KEY=VALUE",
                         help="config 덮어쓰기 (학습 때와 같은 값을 줘야 함), 예: model.revin=false")
     parser.add_argument("--tag", default="", help="학습 때 붙인 --tag")
+    parser.add_argument("--eval-tag", default="",
+                        help="평가 설정만 바꿀 때 결과 이름에 붙일 표시, 예: --set detect.smooth.method=ewma --eval-tag ewma")
     args = parser.parse_args()
 
-    df, out = run(args.model, load_config(args.config, args.set), args.untrained, args.seed, args.tag)
+    cfg = load_config(args.config, args.set)
+    df, out = run(args.model, cfg, args.untrained, args.seed, args.tag, args.eval_tag)
     with pd.option_context("display.width", 200, "display.max_columns", None):
         print(df.to_string(index=False, float_format=lambda v: f"{v:.3f}"))
     print(f"\nsaved {out.relative_to(ROOT)}  and  results/figures/{out.stem}/")
