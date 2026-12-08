@@ -42,3 +42,12 @@ train:
   max_epochs: 100
   patience: 10           # val 손실이 이 epoch 동안 나아지지 않으면 중단 (early stopping)
   grad_clip: 1.0         # gradient norm 상한 (기울기 폭발 방지, 강의 슬라이드 58-59). 0이면 끔
+  restore_best: true     # 끝나면 val 손실이 가장 낮았던 epoch의 가중치로 되돌림
+
+pretrain:                # UCR 사전학습 (src/pretrain.py). 모델 크기는 model과 같음
+  max_windows_per_file: 2000   # 파일마다 학습 구간에서 무작위로 뽑는 윈도우 수 (긴 파일 쏠림 방지)
+  val_frac: 0.1                # 각 파일 학습 구간의 마지막 10%를 val로 (early stopping)
+  train:                       # train 설정 중 덮어쓸 값
+    batch_size: 256
+    max_epochs: 30
+    patience: 3

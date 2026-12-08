@@ -75,9 +75,20 @@ docker compose run --rm secant python -m src.evaluate --model lstm --untrained  
 docker compose run --rm secant sh scripts/run_experiments.sh seeds     # seed 1~4 추가 학습·평가
 docker compose run --rm secant sh scripts/run_experiments.sh window    # W = 24, 96, 192
 docker compose run --rm secant sh scripts/run_experiments.sh smoothing # 이상 점수 평활 (EWMA / 윈도우 평균), 평가만
+docker compose run --rm secant sh scripts/run_experiments.sh ablation  # latent, h, clipping, dropout, early stopping
 docker compose run --rm secant python scripts/summarize_runs.py seeds  # → results/metrics/summary_seeds.csv
 docker compose run --rm secant python scripts/summarize_runs.py window
 docker compose run --rm secant python scripts/summarize_runs.py smoothing
+docker compose run --rm secant python scripts/summarize_runs.py ablation
+```
+
+UCR 사전학습 → NAB 추가 학습 (LSTM):
+
+```bash
+docker compose run --rm secant python scripts/download_ucr.py                # UCR anomaly archive (184MB)
+docker compose run --rm secant sh scripts/run_experiments.sh pretrain all    # 사전학습(약 50분) + 추가 학습 seed 5개
+docker compose run --rm secant sh scripts/run_experiments.sh pretrain similar
+docker compose run --rm secant python scripts/summarize_runs.py pretrain
 ```
 
 ### 5. 시각화 (Jupyter)

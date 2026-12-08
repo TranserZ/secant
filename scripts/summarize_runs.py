@@ -4,6 +4,8 @@
     python scripts/summarize_runs.py seeds ewma   # 같은 seed 반복을 --eval-tag ewma 평가 결과로
     python scripts/summarize_runs.py window   # 윈도우 길이 W ablation
     python scripts/summarize_runs.py smoothing  # 이상 점수 평활 (없음 / EWMA / 윈도우 평균)
+    python scripts/summarize_runs.py pretrain   # UCR 사전학습 → NAB 추가 학습 (LSTM)
+    python scripts/summarize_runs.py ablation   # latent, h, clipping, dropout, early stopping, 임계값 방식
 
 결과는 화면에 출력하고 results/metrics/summary_<종류>.csv 로도 저장한다.
 """
@@ -71,12 +73,60 @@ def smoothing():
     return out
 
 
+def pretrain():
+    """NAB만 학습 vs UCR 사전학습(+ 추가 학습). 평활 없음 / EWMA 각각 seed 평균 ± 표준편차."""
+    variants = [("NAB only", "lstm", SEEDS)]
+    for sub in ["all", "similar"]:
+        variants += [(f"UCR {sub}, no fine-tuning", f"lstm_zs_{sub}", [42]),
+                     (f"UCR {sub} + fine-tune (lr 1e-3)", f"lstm_pt_{sub}", SEEDS),
+                     (f"UCR {sub} + fine-tune (lr 1e-4)", f"lstm_pt_{sub}_lr1e-4", SEEDS)]
+    rows = []
+    for label, base, seeds_ in variants:
+        for sm in ["none", "ewma"]:
+            sfx = "" if sm == "none" else "_ewma"
+            runs = [(base if s == 42 else f"{base}_seed{s}") + sfx for s in seeds_]
+            if not all((METRICS / f"{r}.csv").exists() for r in runs):
+                continue
+            t = pd.DataFrame([total(r) for r in runs]).astype(float)
+            row = {"variant": label, "smooth": sm, "n": len(t)}
+            for c in ["mae", "fp", "f1", "vus_pr", "vus_roc", "pr_auc"]:
+                row[c] = f"{t[c].mean():.3f}" + (f" ± {t[c].std(ddof=1):.3f}" if len(t) > 1 else "")
+            rows.append(row)
+    out = pd.DataFrame(rows)
+    print(out.to_string(index=False))
+    return out
+
+
+def ablation():
+    """기본 설정 대비 하나씩 바꾼 실행 (seed 42). 평활 없음 / EWMA."""
+    variants = [("lstm", "", "default (h 1, clip 1.0, dropout 0.2, early stopping)"),
+                ("lstm", "_h3", "horizon h = 3"), ("lstm", "_h6", "horizon h = 6"),
+                ("lstm", "_noclip", "no gradient clipping"), ("lstm", "_nodrop", "dropout 0"),
+                ("lstm", "_noes", "no early stopping (100 epochs, last weights)"),
+                ("lstm", "_meanstd", "threshold mean + 3 std"),
+                ("lstm_ae", "", "default (latent 16)"),
+                ("lstm_ae", "_latent8", "latent 8"), ("lstm_ae", "_latent32", "latent 32"),
+                ("lstm_ae", "_meanstd", "threshold mean + 3 std")]
+    rows = []
+    for m, tag, label in variants:
+        for sm in ["none", "ewma"]:
+            run = m + tag + ("" if sm == "none" else "_ewma")
+            if not (METRICS / f"{run}.csv").exists():
+                continue
+            rows.append({"model": m, "setting": label, "smooth": sm,
+                         **total(run).astype(float).round(3).to_dict()})
+    out = pd.DataFrame(rows)
+    print(out.to_string(index=False))
+    return out
+
+
 if __name__ == "__main__":
     kind = sys.argv[1] if len(sys.argv) > 1 else ""
-    if kind not in ("seeds", "window", "smoothing"):
-        sys.exit("usage: python scripts/summarize_runs.py seeds|window|smoothing")
+    kinds = {"window": window, "smoothing": smoothing, "pretrain": pretrain, "ablation": ablation}
+    if kind != "seeds" and kind not in kinds:
+        sys.exit("usage: python scripts/summarize_runs.py seeds|window|smoothing|pretrain|ablation")
     extra = sys.argv[2] if kind == "seeds" and len(sys.argv) > 2 else ""
-    df = seeds(extra) if kind == "seeds" else {"window": window, "smoothing": smoothing}[kind]()
+    df = seeds(extra) if kind == "seeds" else kinds[kind]()
     name = f"summary_{kind}" + (f"_{extra}" if extra else "")
     df.to_csv(METRICS / f"{name}.csv", index=False)
     print(f"\nsaved results/metrics/{name}.csv")

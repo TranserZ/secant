@@ -29,11 +29,14 @@ secant/
 │   ├── check_train.py     학습 코드 점검 (작은 배치 하나를 외우는지)
 │   ├── run_experiments.sh seed 반복, W ablation 실행
 │   ├── summarize_runs.py  여러 실행 결과(TOTAL 행)를 표로 요약
-│   └── download_nab.py    NAB 데이터 다운로드
+│   ├── download_nab.py    NAB 데이터 다운로드
+│   └── download_ucr.py    UCR anomaly archive 다운로드 (사전학습용, 184MB)
 ├── src/
 │   ├── __init__.py
 │   ├── data.py            로드 → 시간순 분할 → 정규화 → 슬라이딩 윈도우
-│   ├── train.py           학습 루프 (파일별 학습, MSE, Adam, gradient clipping, early stopping)
+│   ├── train.py           학습 루프 (파일별 학습, MSE, Adam, gradient clipping, early stopping, --init 추가 학습)
+│   ├── ucr.py             UCR 정상 구간 → 사전학습 윈도우
+│   ├── pretrain.py        UCR 사전학습 (모델 하나)
 │   ├── detect.py          이상 점수(예측 오차 또는 복원 오차) → 평활(EWMA) → 임계값 판정
 │   ├── evaluate.py        MAE/RMSE + 이상 구간 단위 Precision/Recall/F1, 실행 진입점
 │   ├── vus.py             VUS-PR/VUS-ROC (Paparrizos et al. 2022 저자 구현 이식)
@@ -444,6 +447,66 @@ LSTM-AE의 장점이 "복원 기반"이라서인지, "점수를 윈도우 단위
 - EWMA와 윈도우 평균의 차이는 작습니다 (VUS-PR 기준 대부분 EWMA가 0.01 정도 높음).
 - **기본 설정(평활 없음)은 바꾸지 않습니다.** span = W는 미리 정한 값이고 EWMA는 선행연구 방식이지만, test 결과를 보고 기본값을 바꾸면 test set에 맞춘 선택이 됩니다. 보고서에는 평활 없음과 EWMA를 모두 제시합니다.
 
+### 전이학습: UCR 사전학습 → NAB 추가 학습 (LSTM)
+
+**방법** (`src/ucr.py`, `src/pretrain.py`, `sh scripts/run_experiments.sh pretrain all|similar` → `python scripts/summarize_runs.py pretrain`)
+
+- 데이터: UCR Time Series Anomaly Archive (Wu & Keogh, TKDE 2021) 250개 파일. 파일 이름에 적힌 **이상이 없는 학습 구간만** 사용
+  - 파일마다 자기 통계로 z-score, 윈도우 W = 48, h = 1. 파일마다 최대 2,000개 윈도우를 무작위 추출 (긴 파일 쏠림 방지), 학습 구간의 마지막 10%는 val
+  - `all`: 250개 파일, train 487,054 / val 49,030 윈도우
+  - `similar`: CPU처럼 사람의 활동·하루 주기로 움직이는 신호 13개 (PowerDemand 1~4, Italianpowerdemand 3개, CIMIS44AirTemperature 1~6, DISTORTED·NOISE 변형 제외). train 26,000 / val 2,600 윈도우. 같은 원본 신호에서 나온 파일이 많아(CIMIS 6개는 학습 구간이 같음) 실제로 서로 다른 데이터는 이보다 적음
+- 사전학습: NAB와 같은 LSTM(RevIN 포함), batch 256, 최대 30 epoch, patience 3. `all`은 27 epoch(49분, best val 0.0208), `similar`는 17 epoch(best val 0.0235)
+- 추가 학습: 사전학습 가중치에서 시작해 NAB 파일마다 기존과 같은 방식으로 학습 (lr 1e-3 / 1e-4 두 가지, seed 5개). "추가 학습 없음"은 사전학습 모델을 그대로 평가 (zero-shot)
+- 실험 계획대로 LSTM-AE에는 적용하지 않음. 앞쪽 층 고정(freeze)은 하지 않음
+
+**결과** (seed 5개 평균 ± 표준편차, 추가 학습 없음은 1회)
+
+| 설정 | MAE | VUS-PR 평활 없음 | VUS-PR EWMA | F1 EWMA | FP EWMA |
+|---|---|---|---|---|---|
+| **NAB만 학습** | 0.488 ± 0.005 | **0.306 ± 0.003** | **0.522 ± 0.005** | 0.412 ± 0.027 | 21.0 ± 2.6 |
+| UCR all, 추가 학습 없음 | 0.705 | 0.240 | 0.382 | 0.327 | 31 |
+| UCR all + 추가 학습 (lr 1e-3) | **0.459 ± 0.005** | 0.281 ± 0.005 | 0.499 ± 0.006 | 0.451 ± 0.025 | 17.6 ± 1.9 |
+| UCR all + 추가 학습 (lr 1e-4) | 0.461 ± 0.001 | 0.274 ± 0.001 | 0.500 ± 0.001 | 0.449 ± 0.007 | 17.6 ± 0.5 |
+| UCR similar, 추가 학습 없음 | 0.904 | 0.228 | 0.328 | 0.193 | 65 |
+| UCR similar + 추가 학습 (lr 1e-3) | 0.479 ± 0.006 | 0.300 ± 0.005 | 0.497 ± 0.007 | 0.362 ± 0.025 | 26.4 ± 3.1 |
+| UCR similar + 추가 학습 (lr 1e-4) | 0.476 ± 0.004 | 0.289 ± 0.002 | 0.494 ± 0.003 | 0.351 ± 0.013 | 27.6 ± 1.7 |
+
+**관찰**
+
+- **가설은 지지되지 않았습니다.** 사전학습은 예측을 좋게 만들었지만(MAE 0.488 → 0.459, `all`), 주 지표인 VUS-PR은 모든 설정에서 NAB만 학습한 LSTM보다 낮습니다 (평활 없음 −0.006 ~ −0.032, EWMA −0.022 ~ −0.028). 차이는 seed 표준편차(0.001 ~ 0.007)보다 큽니다.
+- **예측 정확도와 탐지 성능이 다시 반대로 움직였습니다.** 가능한 설명(가설): 다양한 신호를 미리 배운 모델은 처음 보는 모양도 잘 예측하게 되어, 이상 구간의 오차도 함께 작아집니다. 실험 계획에서 LSTM-AE에 사전학습을 적용하지 않은 이유와 같은 현상이 예측 모델에서도 나타난 것으로 봅니다. 직접 확인하지는 않았습니다.
+- `all` + EWMA는 F1이 오르고(0.412 → 0.451) FP가 줄었지만(21.0 → 17.6), 임계값 하나에서의 결과이고 VUS-PR은 낮아 개선으로 보지 않습니다.
+- **CPU와 비슷한 신호만 쓴 `similar`도 나아지지 않았습니다.** 평활 없음 기준 `all`보다는 덜 나빴지만(0.300 vs 0.281), NAB만 학습한 것보다 낮습니다. 데이터가 적고 서로 겹쳐(13개 파일, 실제 원본 신호는 3종) 효과를 보기 어려웠을 수 있습니다.
+- **추가 학습 없이 그대로 쓰면 크게 나쁩니다** (MAE 0.705 / 0.904, Persistence 0.823과 비슷하거나 더 나쁨). UCR은 심전도·호흡·보행 같은 고주파 생체 신호가 대부분이고 NAB는 5분 간격이라, 윈도우 48개가 담는 시간 길이와 신호 모양이 크게 다릅니다. 그래서 그대로는 옮겨지지 않는 것으로 봅니다.
+- 학습률을 1e-4로 낮춰도(사전학습 지식을 더 보존) 결과는 거의 같습니다.
+
+### Ablation: 학습·모델 설정 (seed 42)
+
+`sh scripts/run_experiments.sh ablation` → `python scripts/summarize_runs.py ablation`. 하나씩 바꾸고 나머지는 기본값. seed 하나의 결과라, seed 표준편차(VUS-PR 0.003 ~ 0.006)의 2 ~ 3배보다 작은 차이는 의미를 두지 않습니다.
+
+| 모델 | 설정 | MAE | VUS-PR 평활 없음 | VUS-PR EWMA | F1 평활 없음 | FP 평활 없음 |
+|---|---|---|---|---|---|---|
+| LSTM | 기본 (h 1, clip 1.0, dropout 0.2, early stopping) | 0.492 | 0.307 | 0.520 | 0.091 | 179 |
+| LSTM | horizon h = 3 | 0.497 | 0.335 | 0.529 | 0.130 | 120 |
+| LSTM | horizon h = 6 | 0.506 | **0.364** | 0.509 | **0.254** | **45** |
+| LSTM | gradient clipping 없음 | 0.496 | 0.307 | 0.525 | 0.087 | 187 |
+| LSTM | dropout 0 | 0.492 | 0.310 | 0.536 | 0.094 | 172 |
+| LSTM | early stopping 없음 (100 epoch, 마지막 가중치) | **0.573** | 0.306 | 0.505 | 0.093 | 175 |
+| LSTM | 임계값 평균 + 3σ | 0.492 | 0.307 | – | 0.091 | 178 |
+| LSTM-AE | 기본 (latent 16) | – | 0.437 | 0.493 | 0.457 | 17 |
+| LSTM-AE | latent 8 | – | 0.441 | 0.498 | 0.410 | 21 |
+| LSTM-AE | latent 32 | – | 0.440 | 0.497 | 0.421 | 20 |
+| LSTM-AE | 임계값 평균 + 3σ | – | 0.437 | – | 0.410 | 21 |
+
+임계값 방식은 다른 모델도 비슷합니다 (F1 차이 0.01 이내, `results/metrics/<model>_meanstd.csv`). VUS-PR은 임계값과 무관해 값이 같습니다.
+
+**관찰**
+
+- **horizon h를 늘리면 평활 없이도 탐지가 좋아집니다** (VUS-PR 0.307 → 0.364, FP 179 → 45). 이상 점수가 h개 미래 시점 오차의 평균이라, 점수를 여러 시점에 걸쳐 모으는 효과가 생기기 때문입니다. EWMA를 적용하면 차이가 사라져(0.509 ~ 0.529), 평활 ablation과 같은 결론(점수를 모으는 것이 중요)을 다른 방법으로 확인한 셈입니다.
+- **early stopping을 빼면 overfitting이 확인됩니다**: MAE 0.492 → 0.573 (test 예측이 나빠짐). 탐지 지표는 평활 없음에서 거의 같고 EWMA에서는 낮아졌습니다(0.520 → 0.505).
+- **gradient clipping, latent 크기, 임계값 방식은 큰 차이가 없습니다.** clipping은 기본 lr(1e-3)에서는 필요 없었고, 더 큰 lr(3e-3)의 RNN에서 효과가 나타났습니다(2장 학습 코드 점검).
+- dropout 0은 평활 없음에서는 차이가 없고(0.310), EWMA에서 +0.016(0.536)으로 seed 표준편차의 약 3배입니다. 경계 수준이라 seed 반복 없이는 결론을 내리지 않습니다.
+
 ---
 
 ## 4. 주요 설계 결정
@@ -480,19 +543,20 @@ LSTM-AE의 장점이 "복원 기반"이라서인지, "점수를 윈도우 단위
    - 개선 시도: CPU와 비슷한 UCR 파일(전력 수요, 기온 등)만 사용, 앞쪽 층 고정(freeze), 추가 학습 learning rate 낮추기
    - LSTM-AE에는 적용하지 않음 (다양한 신호를 미리 배우면 이상까지 잘 복원할 위험)
    - 성공·실패와 관계없이 결과를 그대로 보고
+   - **완료 (2장)**: 가설 지지 안 됨. MAE는 좋아지지만 VUS-PR은 낮아짐. similar, lr 1e-4도 마찬가지. freeze는 하지 않음
 3. **예측 기반 vs 복원 기반**: LSTM vs LSTM-AE 탐지 성능 비교 (같은 데이터 분할, 같은 임계값 방식) — 완료 (2장). LSTM-AE 우세, 단 학습 안 한 LSTM-AE도 높아 점수 형태의 효과를 분리해야 함
    - 예측 오차를 평활한 LSTM과 비교 — 완료 (2장 "Ablation: 이상 점수 평활"). 평활하면 LSTM이 LSTM-AE보다 높음
 4. **(선택) 앙상블**: 두 이상 점수를 정규화해 합친 점수로 탐지
 5. **Ablation**:
    - 윈도우 길이 W (완료, 2장)
-   - 예측 horizon h (예측 기반만)
-   - LSTM-AE latent 크기 (복원 기반만)
+   - 예측 horizon h (예측 기반만) (완료, 2장)
+   - LSTM-AE latent 크기 (복원 기반만) (완료, 2장)
    - 오차 평활 유무 (완료, 2장)
-   - 정적 vs 동적 임계값
-   - gradient clipping 유무
+   - 정적 vs 동적 임계값 → 정적 두 방식(백분위 vs 평균 + 3σ)만 비교 (완료, 2장). 동적 임계값(Hundman et al. 2018)은 하지 않음
+   - gradient clipping 유무 (완료, 2장)
    - RevIN 유무 (완료, 2장 결과)
    - seed 반복 (완료, 2장)
-   - dropout / early stopping 유무 (overfitting 대응 효과)
+   - dropout / early stopping 유무 (overfitting 대응 효과) (완료, 2장)
 
 ---
 
