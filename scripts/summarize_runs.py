@@ -7,6 +7,7 @@
     python scripts/summarize_runs.py pretrain   # UCR 사전학습 → NAB 추가 학습 (LSTM)
     python scripts/summarize_runs.py ablation   # latent, h, clipping, dropout, early stopping, 임계값 방식
     python scripts/summarize_runs.py extra      # h 3/6, dropout 0, 앙상블의 seed 반복 (기본 LSTM·LSTM-AE와 비교)
+    python scripts/summarize_runs.py delay      # 탐지 지연 (분) + 경보 품질, 주요 모델
 
 결과는 화면에 출력하고 results/metrics/summary_<종류>.csv 로도 저장한다.
 """
@@ -18,7 +19,8 @@ from src.utils import ROOT
 
 METRICS = ROOT / "results" / "metrics"
 MODELS = ["mlp", "rnn", "lstm", "lstm_ae"]
-COLS = ["mae", "fp", "f1", "f1_random", "flag_rate", "vus_pr", "vus_roc", "pr_auc"]
+COLS = ["mae", "tp", "fp", "precision", "recall", "f1", "f1_random", "flag_rate", "vus_pr", "vus_roc",
+        "pr_auc", "delay_median_min", "delay_random_min"]
 SEEDS = [42, 1, 2, 3, 4]          # 42 = config 기본 seed (결과 이름에 seed 표시 없음)
 WINDOWS = [24, 48, 96, 192]       # 48 = config 기본값 (결과 이름에 tag 없음)
 
@@ -147,12 +149,30 @@ def extra():
     return out
 
 
+def delay():
+    """주요 모델의 탐지 지연 중앙값(분)과 경보 품질. LSTM·LSTM-AE·앙상블은 seed 5개 평균 ± 표준편차."""
+    models = [("persistence", [42]), ("moving_average", [42]), ("mlp", [42]), ("rnn", [42]),
+              ("lstm", SEEDS), ("lstm_ae", SEEDS), ("ens_lstm+lstm_ae", SEEDS)]
+    rows = []
+    for m, seeds_ in models:
+        for sm in ["none", "ewma"]:
+            sfx = "" if sm == "none" else "_ewma"
+            t = pd.DataFrame([total((m if s == 42 else f"{m}_seed{s}") + sfx) for s in seeds_]).astype(float)
+            row = {"model": m, "smooth": sm, "n": len(t)}
+            for c in ["delay_median_min", "delay_random_min", "tp", "fp", "precision", "recall", "f1", "vus_pr"]:
+                row[c] = f"{t[c].mean():.3f} ± {t[c].std(ddof=1):.3f}" if len(t) > 1 else f"{t[c].iloc[0]:.3f}"
+            rows.append(row)
+    out = pd.DataFrame(rows)
+    print(out.to_string(index=False))
+    return out
+
+
 if __name__ == "__main__":
     kind = sys.argv[1] if len(sys.argv) > 1 else ""
     kinds = {"window": window, "smoothing": smoothing, "pretrain": pretrain, "ablation": ablation,
-             "extra": extra}
+             "extra": extra, "delay": delay}
     if kind != "seeds" and kind not in kinds:
-        sys.exit("usage: python scripts/summarize_runs.py seeds|window|smoothing|pretrain|ablation|extra")
+        sys.exit("usage: python scripts/summarize_runs.py seeds|window|smoothing|pretrain|ablation|extra|delay")
     extra = sys.argv[2] if kind == "seeds" and len(sys.argv) > 2 else ""
     df = seeds(extra) if kind == "seeds" else kinds[kind]()
     name = f"summary_{kind}" + (f"_{extra}" if extra else "")

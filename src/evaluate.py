@@ -45,6 +45,7 @@ from src.vus import find_length, range_auc_volume
 from src.visualize import plot_detection
 
 METRICS_DIR = ROOT / "results" / "metrics"
+POINT_LABELS = ROOT / "data" / "raw" / "labels" / "combined_labels.json"
 FIGURES_DIR = ROOT / "results" / "figures"
 
 
@@ -99,6 +100,44 @@ def score_metrics(score, label, values, reps, rng):
             "pr_auc": float(average_precision_score(label, score)), "pr_auc_random": float(label.mean())}
 
 
+_POINTS_CACHE = {}
+
+
+def _points(file_name):
+    import json
+    if not POINT_LABELS.exists():
+        return None
+    if not _POINTS_CACHE:
+        _POINTS_CACHE.update(json.loads(POINT_LABELS.read_text()))
+    return np.array(_POINTS_CACHE.get(file_name, []), dtype="datetime64[ns]")
+
+
+def detection_delays(pred, label, timestamps, file_name, buffer=0):
+    """이상 구간마다 탐지 지연(분) = 첫 "이상" 판정 시각 − NAB 이상 시점. 놓친 구간은 제외 (우리 설계).
+
+    - NAB 라벨 구간은 이상 시점(labels/combined_labels.json)을 가운데 둔 넓은 구간이라, 구간 시작이 아니라
+      이상 시점을 기준으로 잰다. 구간 안에 이상 시점이 여러 개면 가장 이른 것.
+    - 판정은 구간 단위 TP 규칙과 같은 범위 [구간 시작 − buffer, 구간 끝)에서 찾는다.
+    - 음수 = 이상 시점보다 먼저 경보 (NAB 채점도 구간 안의 이른 탐지를 높게 침, Lavin & Ahmad 2015)
+    """
+    points = _points(file_name)
+    if points is None:
+        return []
+    ts = np.asarray(timestamps, dtype="datetime64[ns]")
+    pred = np.asarray(pred, dtype=bool)
+    delays = []
+    for s, e in segments(label):
+        inside = points[(points >= ts[s]) & (points <= ts[e - 1])]
+        if len(inside) == 0:
+            continue
+        flags = np.flatnonzero(pred[max(0, s - buffer):e])
+        if len(flags) == 0:
+            continue
+        first = ts[max(0, s - buffer) + flags[0]]
+        delays.append(float((first - inside.min()) / np.timedelta64(1, "m")))
+    return delays
+
+
 def forecast_metrics(y, y_hat):
     err = y - y_hat
     return {"mae": float(np.abs(err).mean()), "rmse": float(np.sqrt((err ** 2).mean()))}
@@ -128,6 +167,17 @@ def evaluate_file(model, f, cfg, rng):
     row["f1_random"] = prf(rand["tp"], rand["fp"], rand["fn"])[2]
     row.update({f"_rand_{k}": v for k, v in rand.items()})   # TOTAL 계산용 (CSV에는 안 씀)
     row.update(score_metrics(score_t, label, f["values"], ev["vus_random_reps"], rng))
+    delays = detection_delays(pred, label, f["timestamp"][tt], f["name"], ev["error_buffer"])
+    row["delay_median_min"] = float(np.median(delays)) if delays else np.nan
+    row["_delays"] = delays                                    # TOTAL 계산용 (CSV에는 안 씀)
+    # 무작위 기준: 같은 flag_rate로 무작위 판정했을 때의 지연 (넓은 구간에서는 우연히 일찍 "탐지"되기 쉬움)
+    # 다른 무작위 기준선의 난수 순서를 바꾸지 않도록 별도 생성기 사용 (우리 설계)
+    rr = np.random.default_rng(cfg["seed"])
+    rand_delays = []
+    for _ in range(ev["random_reps"]):
+        rand_delays += detection_delays(rr.random(len(label)) < flag_rate, label, f["timestamp"][tt],
+                                        f["name"], ev["error_buffer"])
+    row["_rand_delays"] = rand_delays
     arrays = dict(t=tt, y=yt, out=out_t, score=score_t, threshold=threshold, pred=pred, label=label)
     return row, arrays
 
@@ -144,6 +194,11 @@ def total_row(rows):
     for c in ("mae", "rmse", "vus_pr", "vus_pr_random", "vus_roc", "pr_auc", "pr_auc_random"):
         if c in df:
             total[c] = df[c].mean()
+    if "_delays" in df:     # 탐지 지연: 모든 파일의 탐지된 구간을 모아 중앙값 (파일 평균 아님)
+        d = [x for ds in df["_delays"] for x in ds]
+        total["delay_median_min"] = float(np.median(d)) if d else np.nan
+        d = [x for ds in df["_rand_delays"] for x in ds]
+        total["delay_random_min"] = float(np.median(d)) if d else np.nan
     return total
 
 
@@ -205,7 +260,8 @@ def evaluate_all(get_model, run, cfg):
     df = pd.DataFrame(rows + [total_row(rows)])
     cols = ["file", "mae", "rmse", "threshold", "n_events", "tp", "fp", "fn",
             "precision", "recall", "f1", "f1_random", "flag_rate",
-            "vus_pr", "vus_pr_random", "vus_roc", "vus_window", "pr_auc", "pr_auc_random"]
+            "vus_pr", "vus_pr_random", "vus_roc", "vus_window", "pr_auc", "pr_auc_random",
+            "delay_median_min", "delay_random_min"]
     df = df[[c for c in cols if c in df]]
     METRICS_DIR.mkdir(parents=True, exist_ok=True)
     out = METRICS_DIR / f"{run}.csv"

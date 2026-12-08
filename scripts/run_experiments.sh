@@ -7,6 +7,7 @@
 #   docker compose run --rm secant sh scripts/run_experiments.sh ablation  (latent, h, clipping, dropout, early stopping)
 #   docker compose run --rm secant sh scripts/run_experiments.sh ablation_seeds  (ablation 중 차이가 컸던 설정의 seed 반복)
 #   docker compose run --rm secant sh scripts/run_experiments.sh ensemble  (LSTM + LSTM-AE 점수 앙상블, seeds 실행 후, 평가만)
+#   docker compose run --rm secant sh scripts/run_experiments.sh delay     (탐지 지연 열을 넣어 주요 결과 재평가, 평가만)
 # 결과: results/metrics/<run>.csv → python scripts/summarize_runs.py 로 요약
 set -e
 MODELS="mlp rnn lstm lstm_ae"
@@ -85,5 +86,15 @@ case "$1" in
       python -m src.ensemble --members lstm lstm_ae --seed $s > /dev/null
       python -m src.ensemble --members lstm lstm_ae --seed $s --set detect.smooth.method=ewma --eval-tag ewma > /dev/null
     done ;;
-  *) echo "usage: $0 seeds|window|smoothing|pretrain|ablation|ablation_seeds|ensemble"; exit 1 ;;
+  delay)   # 탐지 지연(delay_median_min) 추가 후 주요 결과 다시 평가. 다른 지표는 그대로
+    for s in 42 1 2 3 4; do
+      if [ "$s" = 42 ]; then ms="persistence moving_average mlp rnn lstm lstm_ae"; else ms="lstm lstm_ae"; fi
+      for m in $ms; do
+        python -m src.evaluate --model $m --seed $s > /dev/null
+        python -m src.evaluate --model $m --seed $s --set detect.smooth.method=ewma --eval-tag ewma > /dev/null
+      done
+      python -m src.ensemble --members lstm lstm_ae --seed $s > /dev/null
+      python -m src.ensemble --members lstm lstm_ae --seed $s --set detect.smooth.method=ewma --eval-tag ewma > /dev/null
+    done ;;
+  *) echo "usage: $0 seeds|window|smoothing|pretrain|ablation|ablation_seeds|ensemble|delay"; exit 1 ;;
 esac
