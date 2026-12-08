@@ -21,7 +21,7 @@ def plot_detection(f, a, kind, title, path):
     ax1.plot(ts, actual, color="black", lw=0.7, label="actual")
     if kind == "forecast":
         ax1.plot(ts, a["out"][:, 0], color="tab:orange", lw=0.7, alpha=0.8, label="predicted")
-    else:   # 복원 기반: 각 윈도우의 마지막 시점 복원값
+    elif kind == "reconstruct":   # 복원 기반: 각 윈도우의 마지막 시점 복원값
         ax1.plot(ts, a["out"][:, -1, 0], color="tab:orange", lw=0.7, alpha=0.8, label="reconstructed (last step)")
     ax1.scatter(ts[a["pred"]], actual[a["pred"]], color="red", s=8, zorder=3, label="detected")
     ax1.set_ylabel("value (z-score)")

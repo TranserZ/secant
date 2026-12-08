@@ -10,3 +10,11 @@ results/figures/*_seed*/
 results/figures/*_w[0-9]*/
 results/figures/*_ewma/
 results/figures/*_mean/
+results/figures/*_pt_*/
+results/figures/*_zs_*/
+results/figures/*_meanstd/
+results/figures/*_latent*/
+results/figures/*_h[0-9]*/
+results/figures/*_noclip/
+results/figures/*_nodrop/
+results/figures/*_noes/

@@ -14,6 +14,7 @@ from pathlib import Path
 NAB_COMMIT = "ea702d75cc2258d9d7dd35ca8e5e2539d71f3140"
 BASE_URL = f"https://raw.githubusercontent.com/numenta/NAB/{NAB_COMMIT}"
 LABEL_FILE = "labels/combined_windows.json"
+POINT_LABEL_FILE = "labels/combined_labels.json"   # 이상 시점(구간의 기준점). 탐지 지연 계산에 사용
 KEYWORD = "cpu_utilization"
 RAW_DIR = Path(__file__).resolve().parents[1] / "data" / "raw"
 
@@ -33,6 +34,7 @@ def download(remote_path, local_path):
 
 def main():
     label_path = download(LABEL_FILE, LABEL_FILE)
+    download(POINT_LABEL_FILE, POINT_LABEL_FILE)
     windows = json.loads(label_path.read_text())
 
     files = sorted(name for name in windows if KEYWORD in name)
